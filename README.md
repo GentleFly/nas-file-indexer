@@ -132,19 +132,6 @@ EFU is a snapshot, not a live change stream. If real-time updates are required, 
 - The scanner uses UTF-8 paths and CSV escaping for EFU.
 - No runtime Python dependencies beyond the standard library; `plocate-build` must be installed for database creation.
 
-Source tree example:
-
-```text
-src/nas_file_indexer/
-├── __init__.py
-├── __main__.py    # CLI and daemon loop
-├── config.py      # config validation and interval parsing
-├── scanner.py     # deterministic, no-symlink tree walk
-├── plocate.py     # path mapping and plocate-build wrapper
-├── efu.py         # EFU CSV rendering
-└── indexer.py     # atomic index publication and locking
-```
-
 ## Development
 
 ```bash
