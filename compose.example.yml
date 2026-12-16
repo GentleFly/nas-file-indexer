@@ -1,0 +1,16 @@
+services:
+  nas-file-indexer:
+    image: ghcr.io/your-org/nas-file-indexer:latest
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - /path/to/data:/data:ro
+      - ./index:/index
+    environment:
+      SOURCE_DIR: /data
+      OUTPUT_DIR: /index
+      PLOCATE_PREFIX: /mnt/nas/data
+      EFU_ENABLED: "true"
+      EFU_PREFIX: '\\server\share'
+      INTERVAL: 24h
+      EXCLUDES: .git,.hg,.svn

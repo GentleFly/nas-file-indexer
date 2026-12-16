@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import fnmatch
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterator
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    rel_path: str
+    is_dir: bool
+    size: int | None
+    mtime_ns: int
+
+
+ErrorHandler = Callable[[OSError], None]
+
+
+def scan_tree(
+    root: Path,
+    excludes: tuple[str, ...] = (),
+    on_error: ErrorHandler | None = None,
+) -> Iterator[TreeEntry]:
+    """Yield directory entries under *root* in deterministic name order.
+
+    Symlinks are not followed and are omitted from the result. Exclude patterns
+    are matched against each entry's basename using fnmatch. Unreadable
+    directories/files are reported through *on_error* and skipped.
+    """
+
+    def excluded(name: str) -> bool:
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
+
+    def report(exc: OSError) -> None:
+        if on_error is not None:
+            on_error(exc)
+
+    def walk(directory: Path, prefix: str) -> Iterator[TreeEntry]:
+        try:
+            with os.scandir(directory) as iterator:
+                entries = sorted(iterator, key=lambda item: item.name)
+        except OSError as exc:
+            report(exc)
+            return
+
+        for entry in entries:
+            if excluded(entry.name):
+                continue
+            if entry.is_symlink():
+                continue
+
+            rel_path = f"{prefix}/{entry.name}" if prefix else entry.name
+            try:
+                stat_result = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError as exc:
+                report(exc)
+                continue
+
+            if is_dir:
+                yield TreeEntry(rel_path, True, None, stat_result.st_mtime_ns)
+                yield from walk(Path(entry.path), rel_path)
+            else:
+                yield TreeEntry(rel_path, False, stat_result.st_size, stat_result.st_mtime_ns)
+
+    yield from walk(root, "")

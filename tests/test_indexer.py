@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import csv
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from nas_file_indexer.config import Config
+from nas_file_indexer.indexer import run_once
+from nas_file_indexer.plocate import PlocateBuildError, build_plocate_db
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("plocate-build") is None or shutil.which("plocate") is None,
+    reason="plocate-build/plocate are not installed",
+)
+
+
+def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    (source / "alexey" / "docs").mkdir(parents=True)
+    (source / "anastasia").mkdir(parents=True)
+    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    (source / "anastasia" / "Мой фильм.mp4").write_text("video", encoding="utf-8")
+    (source / ".git").mkdir()
+    (source / ".git" / "config").write_text("ignored", encoding="utf-8")
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/users",
+        efu_enabled=True,
+        efu_prefix=r"\\truenas\users",
+    )
+    stats = run_once(config)
+
+    assert stats.files == 2
+    assert stats.directories == 3
+    assert stats.warnings == 0
+    assert stats.plocate_db.exists()
+    assert stats.efu_file is not None and stats.efu_file.exists()
+
+    result = subprocess.run(
+        ["plocate", "-d", str(stats.plocate_db), "-i", "фильм"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "/mnt/nas/users/anastasia/Мой фильм.mp4" in result.stdout.splitlines()
+
+    with stats.efu_file.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    assert rows[0] == ["Filename", "Size", "Date Modified"]
+    filenames = {row[0] for row in rows[1:]}
+    assert r"\\truenas\users\alexey\docs\report.pdf" in filenames
+    assert r"\\truenas\users\anastasia\Мой фильм.mp4" in filenames
+    assert r"\\truenas\users\alexey\docs" + "\\" in filenames
+
+
+def test_run_once_without_efu(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    (source / "one.txt").write_text("1", encoding="utf-8")
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+        efu_enabled=False,
+    )
+    stats = run_once(config)
+
+    assert stats.plocate_db.exists()
+    assert stats.efu_file is None
+    assert not (output / config.efu_name).exists()
+
+
+def test_missing_plocate_build_does_not_publish_indexes(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    (source / "one.txt").write_text("1", encoding="utf-8")
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+        plocate_build="definitely-not-a-real-plocate-build",
+    )
+    with pytest.raises(PlocateBuildError):
+        run_once(config)
+
+    assert not (output / config.plocate_name).exists()
+    assert not (output / config.efu_name).exists()
+
+
+def test_build_plocate_db_rejects_bad_list_path(tmp_path: Path) -> None:
+    with pytest.raises(PlocateBuildError):
+        build_plocate_db(tmp_path / "missing.list", tmp_path / "out.db")
