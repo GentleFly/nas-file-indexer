@@ -70,6 +70,19 @@ def test_config_rejects_catalog_name_conflicts(tmp_path) -> None:
         config.validate()
 
 
+def test_config_allows_relative_efu_without_prefix(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    config = Config(
+        source_dir=source,
+        output_dir=tmp_path / "index",
+        plocate_prefix="/mnt/nas/data",
+        efu_prefix="",
+        efu_relative=True,
+    )
+    config.validate()
+
+
 def test_default_excludes() -> None:
     assert DEFAULT_EXCLUDES == (".git", ".hg", ".svn")
 

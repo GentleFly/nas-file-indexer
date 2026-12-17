@@ -14,6 +14,7 @@
 - Full-scan and incremental modes share `publish_indexes()` in `src/nas_file_indexer/indexer.py`; keep output publication atomic via temporary files and `os.replace`.
 - Incremental mode stores state in `OUTPUT_DIR/catalog.sqlite3`; catalog changes must be tested with `pytest` using `tmp_path`, never real NAS paths.
 - In incremental mode EFU contains only `Filename`; full-scan mode keeps `Filename,Size,Date Modified`.
+- With `EFU_RELATIVE=true`, EFU entries are relative to the EFU file location and `EFU_PREFIX` is ignored; plocate paths stay absolute via `PLOCATE_PREFIX`.
 - Watch only namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`, self moves/deletes); do not add `IN_MODIFY`/`IN_ACCESS` watchers.
 - Periodic reconciliation must stat directories and rescan only changed directories; do not fall back to a full file scan except on first run or catalog rebuild.
 - Keep the repository generic: no private hostnames, IP addresses, usernames, dataset names, or wiki links.

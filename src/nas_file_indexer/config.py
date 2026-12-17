@@ -36,6 +36,7 @@ class Config:
     plocate_prefix: str
     efu_enabled: bool = True
     efu_prefix: str = DEFAULT_EFU_PREFIX
+    efu_relative: bool = False
     excludes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_EXCLUDES)
     interval_seconds: float = 24 * 3600
     plocate_name: str = "plocate.db"
@@ -60,8 +61,8 @@ class Config:
 
         if not self.plocate_prefix.strip():
             raise ConfigError("PLOCATE_PREFIX must not be empty")
-        if self.efu_enabled and not self.efu_prefix.strip():
-            raise ConfigError("EFU_PREFIX must not be empty when EFU output is enabled")
+        if self.efu_enabled and not self.efu_relative and not self.efu_prefix.strip():
+            raise ConfigError("EFU_PREFIX must not be empty when EFU output is enabled and EFU_RELATIVE is false")
         if self.interval_seconds <= 0:
             raise ConfigError("interval must be greater than zero")
         if self.publish_delay_seconds <= 0:

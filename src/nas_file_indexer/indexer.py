@@ -73,6 +73,7 @@ def publish_indexes(
         entry_count = 0
         directories = 0
         files = 0
+        efu_prefix = "" if config.efu_relative else config.efu_prefix
 
         efu_stream = None
         efu_csv = None
@@ -97,9 +98,9 @@ def publish_indexes(
                     )
                     if efu_csv is not None:
                         if efu_filename_only:
-                            efu_csv.writerow([efu.format_efu_path(config.efu_prefix, entry.rel_path, entry.is_dir)])
+                            efu_csv.writerow([efu.format_efu_path(efu_prefix, entry.rel_path, entry.is_dir)])
                         else:
-                            efu_csv.writerow(efu.efu_row(entry, config.efu_prefix))
+                            efu_csv.writerow(efu.efu_row(entry, efu_prefix))
         finally:
             if efu_stream is not None:
                 efu_stream.close()

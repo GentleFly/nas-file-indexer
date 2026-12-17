@@ -60,6 +60,30 @@ def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
     assert r"\\truenas\users\alexey\docs" + "\\" in filenames
 
 
+def test_run_once_with_relative_efu(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    (source / "alexey" / "docs").mkdir(parents=True)
+    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/users",
+        efu_prefix="",
+        efu_relative=True,
+    )
+    stats = run_once(config)
+
+    assert stats.efu_file is not None
+    with stats.efu_file.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    assert rows[0] == ["Filename", "Size", "Date Modified"]
+    filenames = {row[0] for row in rows[1:]}
+    assert r"alexey\docs\report.pdf" in filenames
+    assert r"alexey\docs" + "\\" in filenames
+
+
 def test_run_once_without_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"

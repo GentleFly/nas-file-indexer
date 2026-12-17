@@ -50,6 +50,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("EFU_PREFIX", DEFAULT_EFU_PREFIX),
         help="Windows/UNC path prefix written to files.efu (env EFU_PREFIX)",
     )
+    efu_relative_group = parser.add_mutually_exclusive_group()
+    efu_relative_group.add_argument(
+        "--efu-relative",
+        dest="efu_relative",
+        action="store_true",
+        help="write paths relative to files.efu location instead of EFU_PREFIX",
+    )
+    efu_relative_group.add_argument(
+        "--no-efu-relative",
+        dest="efu_relative",
+        action="store_false",
+        help="write paths with EFU_PREFIX (default)",
+    )
+    parser.set_defaults(efu_relative=_env_bool("EFU_RELATIVE", False))
     efu_group = parser.add_mutually_exclusive_group()
     efu_group.add_argument("--efu", dest="efu_enabled", action="store_true", help="generate EFU output")
     efu_group.add_argument("--no-efu", dest="efu_enabled", action="store_false", help="do not generate EFU output")
@@ -98,6 +112,7 @@ def _make_config(args: argparse.Namespace) -> Config:
         plocate_prefix=plocate_prefix,
         efu_enabled=args.efu_enabled,
         efu_prefix=args.efu_prefix,
+        efu_relative=args.efu_relative,
         excludes=excludes,
         interval_seconds=parse_duration(args.interval),
         plocate_name=args.plocate_name,

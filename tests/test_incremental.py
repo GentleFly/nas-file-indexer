@@ -251,7 +251,24 @@ def test_incremental_daemon_reconciles_changes_made_while_stopped(tmp_path: Path
         assert wait_until(published), "changes made while daemon was stopped were not reconciled"
 
 
-def test_cli_incremental_once(tmp_path: Path) -> None:
+def test_incremental_supports_relative_efu(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    create_tree(source)
+    config = make_config(tmp_path, source, output, efu_prefix="", efu_relative=True)
+
+    stats = run_incremental_once(config)
+
+    assert stats.efu_file is not None
+    rows = efu_rows(stats.efu_file)
+    assert rows[0] == ["Filename"]
+    filenames = {row[0] for row in rows[1:]}
+    assert r"alexey\docs\report.pdf" in filenames
+    assert r"anastasia\Мой фильм.mp4" in filenames
+    assert all(not name.startswith("\\") for name in filenames)
+
+
+def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     from nas_file_indexer.__main__ import main
 
     source = tmp_path / "source"
@@ -265,8 +282,7 @@ def test_cli_incremental_once(tmp_path: Path) -> None:
             str(output),
             "--plocate-prefix",
             "/mnt/nas/users",
-            "--efu-prefix",
-            r"\\truenas\users",
+            "--efu-relative",
             "--incremental",
             "--once",
         ]
@@ -275,4 +291,6 @@ def test_cli_incremental_once(tmp_path: Path) -> None:
     assert (output / "plocate.db").exists()
     assert (output / "files.efu").exists()
     assert (output / "catalog.sqlite3").exists()
-    assert efu_rows(output / "files.efu")[0] == ["Filename"]
+    rows = efu_rows(output / "files.efu")
+    assert rows[0] == ["Filename"]
+    assert r"alexey\docs\report.pdf" in {row[0] for row in rows[1:]}

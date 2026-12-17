@@ -12,6 +12,7 @@ services:
       PLOCATE_PREFIX: /mnt/nas/data
       EFU_ENABLED: "true"
       EFU_PREFIX: '\\server\share'
+      # EFU_RELATIVE: "true"  # relative to files.efu location; ignores EFU_PREFIX
       INCREMENTAL: "true"
       CATALOG_NAME: catalog.sqlite3
       PUBLISH_DELAY: 5s

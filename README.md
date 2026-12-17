@@ -93,6 +93,7 @@ Everything can be configured with CLI flags or environment variables; CLI flags 
 | `--plocate-prefix` | `PLOCATE_PREFIX` | value of `--source` | Prefix written into `plocate.db` paths |
 | `--efu` / `--no-efu` | `EFU_ENABLED` | `true` | Enable/disable EFU output |
 | `--efu-prefix` | `EFU_PREFIX` | `\\server\share` | Windows/UNC prefix written into EFU paths |
+| `--efu-relative` / `--no-efu-relative` | `EFU_RELATIVE` | `false` | Write EFU paths relative to the EFU file location; ignores `EFU_PREFIX` |
 | `--exclude` | `EXCLUDES` | `.git,.hg,.svn` | Comma-separated fnmatch patterns matched against basenames |
 | `--once` | — | off | Run one index pass and exit |
 | `--incremental` | `INCREMENTAL` | `false` | Use SQLite catalog + inotify + directory-mtime reconciliation |
@@ -148,6 +149,17 @@ EFU path:            \\server\share\docs\report.pdf
 ```
 
 A mapped drive prefix such as `U:` also works.
+
+### Relative EFU paths
+
+With `EFU_RELATIVE=true` (or `--efu-relative`), EFU entries are written relative to the EFU file location:
+
+```text
+EFU file:     /mnt/nas/data/files.efu
+EFU entry:    alexey\docs\report.pdf
+```
+
+Everything resolves such entries relative to where the EFU file is opened. Place `files.efu` in the root of the shared tree (for example on a mapped drive `U:\files.efu` or `\\server\share\files.efu`). If the EFU file is copied elsewhere, relative paths resolve to that copy's location and will not point at the original files. `EFU_PREFIX` is ignored in this mode. This option does not affect plocate paths.
 
 ## Using the outputs
 
