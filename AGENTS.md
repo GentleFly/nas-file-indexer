@@ -17,5 +17,5 @@
 - Watch only namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`, self moves/deletes); do not add `IN_MODIFY`/`IN_ACCESS` watchers.
 - Periodic reconciliation must stat directories and rescan only changed directories; do not fall back to a full file scan except on first run or catalog rebuild.
 - Keep the repository generic: no private hostnames, IP addresses, usernames, dataset names, or wiki links.
-- Add or update tests before/with behavior changes; `tests/test_incremental.py` covers reconciliation, inotify events, overflow, daemon live publishing, and CLI wiring.
+- Add or update tests before/with behavior changes; `tests/test_incremental.py` covers one-shot reconciliation, inotify adapter events, daemon live publishing, restart reconciliation, and CLI wiring through public seams.
 - Keep README configuration tables and `compose.example.yml` in sync with `Config` fields in `src/nas_file_indexer/config.py`.

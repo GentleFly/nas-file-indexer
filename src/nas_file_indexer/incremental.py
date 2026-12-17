@@ -39,6 +39,7 @@ class IncrementalStats:
     duration_seconds: float
     plocate_db: Path | None
     efu_file: Path | None
+    scanned_directories: tuple[str, ...] = ()
 
 
 def _parent_path(rel_path: str) -> str:
@@ -127,6 +128,7 @@ def ensure_catalog(
     catalog: Catalog,
     config: Config,
     logger: logging.Logger,
+    scanned: list[str] | None = None,
 ) -> tuple[bool, bool]:
     """Initialize the catalog if needed, otherwise reconcile it.
 
@@ -147,7 +149,7 @@ def ensure_catalog(
             logger.warning("catalog initialized with %d warnings", warnings)
         return True, True
 
-    return False, reconcile_tree(catalog, config, logger)
+    return False, reconcile_tree(catalog, config, logger, scanned=scanned)
 
 
 def reconcile_tree(
@@ -155,9 +157,10 @@ def reconcile_tree(
     config: Config,
     logger: logging.Logger,
     watcher: InotifyWatcher | None = None,
+    scanned: list[str] | None = None,
 ) -> bool:
     with catalog.transaction():
-        return _reconcile_dir(catalog, config, logger, "", watcher)
+        return _reconcile_dir(catalog, config, logger, "", watcher, scanned)
 
 
 def _reconcile_dir(
@@ -166,6 +169,7 @@ def _reconcile_dir(
     logger: logging.Logger,
     rel_path: str,
     watcher: InotifyWatcher | None,
+    scanned: list[str] | None = None,
 ) -> bool:
     actual = _actual_path(config, rel_path)
     try:
@@ -209,14 +213,14 @@ def _reconcile_dir(
     scan = old is None or old.mtime_ns != st.st_mtime_ns or old.ctime_ns != st.st_ctime_ns
     if scan:
         scan_changed, child_dirs, _new_dirs = _scan_directory(
-            catalog, config, logger, rel_path, actual, st, watcher
+            catalog, config, logger, rel_path, actual, st, watcher, scanned
         )
         changed |= scan_changed
     else:
         child_dirs = catalog.get_child_dirs(rel_path)
 
     for child in child_dirs:
-        changed |= _reconcile_dir(catalog, config, logger, child, watcher)
+        changed |= _reconcile_dir(catalog, config, logger, child, watcher, scanned)
     return changed
 
 
@@ -228,6 +232,7 @@ def _scan_directory(
     actual: Path,
     dir_stat: os.stat_result,
     watcher: InotifyWatcher | None,
+    scanned: list[str] | None = None,
 ) -> tuple[bool, list[str], list[str]]:
     """Rescan direct children of one directory.
 
@@ -239,6 +244,9 @@ def _scan_directory(
     except OSError as exc:
         logger.warning("cannot scan %s: %s", actual, exc)
         return False, [], []
+
+    if scanned is not None:
+        scanned.append(rel_path)
 
     current: dict[str, tuple[bool, os.stat_result]] = {}
     for entry in raw_entries:
@@ -322,10 +330,11 @@ def refresh_dir(
     logger: logging.Logger,
     rel_path: str,
     watcher: InotifyWatcher | None = None,
+    scanned: list[str] | None = None,
 ) -> bool:
     """Refresh one directory after a namespace event."""
     with catalog.transaction():
-        return _refresh_dir(catalog, config, logger, rel_path, watcher)
+        return _refresh_dir(catalog, config, logger, rel_path, watcher, scanned)
 
 
 def _refresh_dir(
@@ -334,6 +343,7 @@ def _refresh_dir(
     logger: logging.Logger,
     rel_path: str,
     watcher: InotifyWatcher | None,
+    scanned: list[str] | None = None,
 ) -> bool:
     actual = _actual_path(config, rel_path)
     try:
@@ -373,11 +383,11 @@ def _refresh_dir(
         )
 
     scan_changed, _child_dirs, new_dirs = _scan_directory(
-        catalog, config, logger, rel_path, actual, st, watcher
+        catalog, config, logger, rel_path, actual, st, watcher, scanned
     )
     changed |= scan_changed
     for child in new_dirs:
-        changed |= _reconcile_dir(catalog, config, logger, child, watcher)
+        changed |= _reconcile_dir(catalog, config, logger, child, watcher, scanned)
     return changed
 
 
@@ -387,6 +397,7 @@ def process_inotify_events(
     logger: logging.Logger,
     watcher: InotifyWatcher,
     events: list[InotifyEvent],
+    scanned: list[str] | None = None,
 ) -> tuple[bool, bool]:
     """Apply inotify events to the catalog.
 
@@ -415,10 +426,10 @@ def process_inotify_events(
 
     changed = False
     if need_reconcile:
-        changed = reconcile_tree(catalog, config, logger, watcher)
+        changed = reconcile_tree(catalog, config, logger, watcher, scanned)
     else:
         for parent in sorted(dirty_parents):
-            changed |= refresh_dir(catalog, config, logger, parent, watcher)
+            changed |= refresh_dir(catalog, config, logger, parent, watcher, scanned)
     return changed, need_reconcile
 
 
@@ -443,7 +454,8 @@ def run_incremental_once(
     with output_lock(output_dir / ".nas-file-indexer.lock"):
         catalog = Catalog(output_dir / config.catalog_name)
         try:
-            initialized, changed = ensure_catalog(catalog, config, log)
+            scanned: list[str] = []
+            initialized, changed = ensure_catalog(catalog, config, log, scanned=scanned)
             published = False
             plocate_db: Path | None = None
             efu_file: Path | None = None
@@ -465,6 +477,7 @@ def run_incremental_once(
                 duration_seconds=duration,
                 plocate_db=plocate_db,
                 efu_file=efu_file,
+                scanned_directories=tuple(scanned),
             )
             log.info(
                 "incremental pass: initialized=%s changed=%s published=%s entries=%d "
