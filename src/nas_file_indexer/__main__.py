@@ -17,6 +17,7 @@ from .config import (
     ConfigError,
     parse_duration,
 )
+from .incremental import run_incremental_daemon, run_incremental_once
 from .indexer import AlreadyRunningError, run_once
 
 
@@ -61,9 +62,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--once", action="store_true", help="run one index pass and exit")
     parser.add_argument(
+        "--incremental",
+        action="store_true",
+        default=_env_bool("INCREMENTAL", False),
+        help="use SQLite catalog + inotify/directory-mtime reconciliation (env INCREMENTAL)",
+    )
+    parser.add_argument(
+        "--catalog-name",
+        default=os.environ.get("CATALOG_NAME", "catalog.sqlite3"),
+        help="incremental SQLite catalog file name (env CATALOG_NAME)",
+    )
+    parser.add_argument(
+        "--publish-delay",
+        default=os.environ.get("PUBLISH_DELAY", "5s"),
+        help="debounce delay before publishing after inotify changes (env PUBLISH_DELAY)",
+    )
+    parser.add_argument(
         "--interval",
         default=os.environ.get("INTERVAL", "24h"),
-        help="delay between passes when not using --once (env INTERVAL; e.g. 30m, 6h, 24h)",
+        help="delay between passes/reconciliations (env INTERVAL; e.g. 30m, 6h, 24h)",
     )
     parser.add_argument("--plocate-name", default=os.environ.get("PLOCATE_NAME", "plocate.db"), help="plocate database file name")
     parser.add_argument("--efu-name", default=os.environ.get("EFU_NAME", "files.efu"), help="EFU file name")
@@ -86,6 +103,9 @@ def _make_config(args: argparse.Namespace) -> Config:
         plocate_name=args.plocate_name,
         efu_name=args.efu_name,
         plocate_build=args.plocate_build,
+        incremental=args.incremental,
+        catalog_name=args.catalog_name,
+        publish_delay_seconds=parse_duration(args.publish_delay),
     )
     config.validate()
     return config
@@ -108,7 +128,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.once:
         try:
-            run_once(config, log)
+            if config.incremental:
+                run_incremental_once(config, log)
+            else:
+                run_once(config, log)
         except AlreadyRunningError as exc:
             log.warning("%s", exc)
             return 1
@@ -125,6 +148,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
+
+    if config.incremental:
+        try:
+            run_incremental_daemon(config, log, stop)
+        except AlreadyRunningError as exc:
+            log.warning("%s", exc)
+            return 1
+        except Exception:
+            log.exception("incremental indexing failed")
+            return 1
+        return 0
 
     while not stop.is_set():
         try:

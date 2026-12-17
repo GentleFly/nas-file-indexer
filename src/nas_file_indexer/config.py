@@ -41,6 +41,9 @@ class Config:
     plocate_name: str = "plocate.db"
     efu_name: str = "files.efu"
     plocate_build: str = "plocate-build"
+    incremental: bool = False
+    catalog_name: str = "catalog.sqlite3"
+    publish_delay_seconds: float = 5.0
 
     def validate(self) -> None:
         source = self.source_dir.resolve()
@@ -61,7 +64,19 @@ class Config:
             raise ConfigError("EFU_PREFIX must not be empty when EFU output is enabled")
         if self.interval_seconds <= 0:
             raise ConfigError("interval must be greater than zero")
+        if self.publish_delay_seconds <= 0:
+            raise ConfigError("publish delay must be greater than zero")
 
-        for label, name in (("PLOCATE_NAME", self.plocate_name), ("EFU_NAME", self.efu_name)):
+        names = [
+            ("PLOCATE_NAME", self.plocate_name),
+            ("EFU_NAME", self.efu_name),
+            ("CATALOG_NAME", self.catalog_name),
+        ]
+        for label, name in names:
             if not name or name in {".", ".."} or "/" in name or "\\" in name:
                 raise ConfigError(f"{label} must be a plain file name, got {name!r}")
+
+        if self.efu_enabled and self.efu_name == self.plocate_name:
+            raise ConfigError("EFU_NAME and PLOCATE_NAME must be different")
+        if self.catalog_name in {self.plocate_name, self.efu_name}:
+            raise ConfigError("CATALOG_NAME must differ from output file names")

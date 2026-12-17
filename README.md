@@ -57,6 +57,21 @@ docker run --rm \
   nas-file-indexer --interval 6h
 ```
 
+Incremental daemon (recommended for large trees):
+
+```bash
+docker run --rm \
+  --read-only \
+  -v /path/to/data:/data:ro \
+  -v ./index:/index \
+  -e PLOCATE_PREFIX=/mnt/nas/data \
+  -e EFU_PREFIX='\\server\share' \
+  -e INCREMENTAL=true \
+  -e INTERVAL=24h \
+  -e PUBLISH_DELAY=5s \
+  nas-file-indexer
+```
+
 See [`compose.example.yml`](compose.example.yml) for a Compose example.
 
 Outputs:
@@ -64,6 +79,7 @@ Outputs:
 ```text
 /index/plocate.db
 /index/files.efu
+/index/catalog.sqlite3   # only in incremental mode
 ```
 
 ## Configuration
@@ -79,11 +95,39 @@ Everything can be configured with CLI flags or environment variables; CLI flags 
 | `--efu-prefix` | `EFU_PREFIX` | `\\server\share` | Windows/UNC prefix written into EFU paths |
 | `--exclude` | `EXCLUDES` | `.git,.hg,.svn` | Comma-separated fnmatch patterns matched against basenames |
 | `--once` | — | off | Run one index pass and exit |
-| `--interval` | `INTERVAL` | `24h` | Delay between passes (`s`, `m`, `h`, `d`) |
+| `--incremental` | `INCREMENTAL` | `false` | Use SQLite catalog + inotify + directory-mtime reconciliation |
+| `--catalog-name` | `CATALOG_NAME` | `catalog.sqlite3` | SQLite catalog file name in `OUTPUT_DIR` |
+| `--publish-delay` | `PUBLISH_DELAY` | `5s` | Debounce delay before publishing after inotify changes |
+| `--interval` | `INTERVAL` | `24h` | Delay between passes/reconciliations (`s`, `m`, `h`, `d`) |
 | `--plocate-name` | `PLOCATE_NAME` | `plocate.db` | Output file name for plocate DB |
 | `--efu-name` | `EFU_NAME` | `files.efu` | Output file name for EFU |
 | `--plocate-build` | `PLOCATE_BUILD` | `plocate-build` | Path to `plocate-build` executable |
 | `--log-level` | `LOG_LEVEL` | `INFO` | Log level |
+
+## Incremental mode
+
+Without `--incremental`, every run performs a complete directory walk. With incremental mode enabled, the indexer keeps a SQLite catalog in `OUTPUT_DIR/catalog.sqlite3`:
+
+1. The first run performs a full scan and stores paths and directory `mtime`/`ctime` in SQLite.
+2. In daemon mode, an `inotify` watcher tracks directory namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`) and updates the catalog without rescanning unchanged files. Changes are published after `PUBLISH_DELAY`.
+3. Every `INTERVAL`, directory `mtime`/`ctime` values are reconciled; only changed directories are scanned. This catches changes missed while the watcher was down, `IN_Q_OVERFLOW`, or watch setup failures.
+4. `--incremental --once` performs the catalog update/reconciliation pass and exits without starting the watcher — useful for cron/systemd timers.
+5. If `inotify` is unavailable or the watch limit is reached, the daemon falls back to periodic directory reconciliation.
+
+In incremental mode, `files.efu` contains **only the `Filename` column**. Size and modification time are intentionally omitted because content-only changes do not alter a parent directory's `mtime`; keeping metadata would make it stale. Full-scan mode keeps `Filename,Size,Date Modified`.
+
+### inotify limits
+
+`inotify` uses one watch per directory. If the tree contains many directories, raise the Linux limit on the host:
+
+```bash
+sysctl fs.inotify.max_user_watches
+# e.g. host sysctl: fs.inotify.max_user_watches = 204800
+```
+
+Each watch costs roughly 1 KB of kernel memory. The container cannot raise this limit itself.
+
+Changing `SOURCE_DIR` or `EXCLUDES` automatically triggers a full catalog rebuild on the next run. Delete `catalog.sqlite3` to force a rebuild manually.
 
 ### Path prefixes
 
@@ -129,18 +173,19 @@ The index contains full paths that match the mount point on the Linux client. Ne
 2. In Everything: **Tools → Options → File Lists → Add…**, select `files.efu`.
 3. Leave **Monitor changes** enabled if the file is replaced atomically.
 
-Everything can search the list by filename, size and modified date. Opening a result uses the path stored in the EFU (`\\server\share\...` or a drive path), so the Windows client still needs normal SMB access to the files.
+In full-scan mode Everything can search the EFU by filename, size and modified date. In incremental mode the EFU contains filenames only. Opening a result uses the path stored in the EFU (`\\server\share\...` or a drive path), so the Windows client still needs normal SMB access to the files.
 
 EFU is a snapshot, not a live change stream. If real-time updates are required, let Everything index the SMB share directly via **Tools → Options → Folders → Add**.
 
 ## Design
 
-- The source tree is scanned once per run with `os.scandir`.
+- Full-scan mode walks the source tree with `os.scandir`; incremental mode reconciles a SQLite catalog and watches directories with `inotify`.
 - Symlinks are not followed.
 - Output is written to a temporary directory inside `OUTPUT_DIR` and published with atomic `os.replace` calls.
 - A `.nas-file-indexer.lock` file prevents overlapping runs.
 - `OUTPUT_DIR` must not be inside `SOURCE_DIR`.
 - The scanner uses UTF-8 paths and CSV escaping for EFU.
+- The `inotify` watcher subscribes only to namespace events; it ignores file content changes and attributes to avoid noise from media reads/writes.
 - No runtime Python dependencies beyond the standard library; `plocate-build` must be installed for database creation.
 
 ## Development
@@ -161,6 +206,9 @@ docker build -t nas-file-indexer .
 
 - Filename metadata only; file contents are not indexed.
 - EFU is a point-in-time snapshot.
+- In incremental mode, EFU contains filenames only and file content changes without rename are not tracked.
+- `inotify` uses one kernel watch per directory; large trees may require raising `fs.inotify.max_user_watches` on the host.
+- Watches do not survive a process restart; the startup reconciliation pass and periodic `mtime` checks cover missed changes.
 - Filenames containing newlines cannot be represented in the plaintext list passed to `plocate-build`.
 - The project targets Linux/Docker; it is not a native Windows service.
 

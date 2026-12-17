@@ -57,6 +57,19 @@ def test_config_requires_efu_prefix(tmp_path) -> None:
         config.validate()
 
 
+def test_config_rejects_catalog_name_conflicts(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    config = Config(
+        source_dir=source,
+        output_dir=tmp_path / "index",
+        plocate_prefix="/mnt/nas/data",
+        catalog_name="plocate.db",
+    )
+    with pytest.raises(ConfigError, match="CATALOG_NAME"):
+        config.validate()
+
+
 def test_default_excludes() -> None:
     assert DEFAULT_EXCLUDES == (".git", ".hg", ".svn")
 
@@ -96,3 +109,17 @@ def test_efu_directory_has_empty_size_and_trailing_backslash() -> None:
     filename, size, _ = efu_row(entry, r"\\server\share")
     assert filename == r"\\server\share\docs" + "\\"
     assert size == ""
+
+
+def test_efu_filename_only_mode() -> None:
+    entries = [
+        TreeEntry("docs", True, None, 0),
+        TreeEntry("docs/file.txt", False, 5, 0),
+    ]
+    rendered = render_efu(entries, r"\\server\share", filename_only=True)
+    parsed = list(csv.reader(io.StringIO(rendered)))
+    assert parsed == [
+        ["Filename"],
+        [r"\\server\share\docs" + "\\"],
+        [r"\\server\share\docs\file.txt"],
+    ]

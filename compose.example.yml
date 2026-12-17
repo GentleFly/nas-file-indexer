@@ -12,5 +12,8 @@ services:
       PLOCATE_PREFIX: /mnt/nas/data
       EFU_ENABLED: "true"
       EFU_PREFIX: '\\server\share'
+      INCREMENTAL: "true"
+      CATALOG_NAME: catalog.sqlite3
+      PUBLISH_DELAY: 5s
       INTERVAL: 24h
       EXCLUDES: .git,.hg,.svn

@@ -1,0 +1,21 @@
+# Agent Instructions
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Tests | `python3 -m pytest -q` |
+| Build image | `docker build -t nas-file-indexer .` |
+| One-shot incremental index | `PYTHONPATH=src python3 -m nas_file_indexer --source /data --output /index --incremental --once` |
+
+## Key Conventions
+
+- Runtime code uses only the Python standard library; `plocate-build` is the only external binary requirement.
+- Full-scan and incremental modes share `publish_indexes()` in `src/nas_file_indexer/indexer.py`; keep output publication atomic via temporary files and `os.replace`.
+- Incremental mode stores state in `OUTPUT_DIR/catalog.sqlite3`; catalog changes must be tested with `pytest` using `tmp_path`, never real NAS paths.
+- In incremental mode EFU contains only `Filename`; full-scan mode keeps `Filename,Size,Date Modified`.
+- Watch only namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`, self moves/deletes); do not add `IN_MODIFY`/`IN_ACCESS` watchers.
+- Periodic reconciliation must stat directories and rescan only changed directories; do not fall back to a full file scan except on first run or catalog rebuild.
+- Keep the repository generic: no private hostnames, IP addresses, usernames, dataset names, or wiki links.
+- Add or update tests before/with behavior changes; `tests/test_incremental.py` covers reconciliation, inotify events, overflow, daemon live publishing, and CLI wiring.
+- Keep README configuration tables and `compose.example.yml` in sync with `Config` fields in `src/nas_file_indexer/config.py`.

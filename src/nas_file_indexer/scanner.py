@@ -13,6 +13,7 @@ class TreeEntry:
     is_dir: bool
     size: int | None
     mtime_ns: int
+    ctime_ns: int = 0
 
 
 ErrorHandler = Callable[[OSError], None]
@@ -60,9 +61,15 @@ def scan_tree(
                 continue
 
             if is_dir:
-                yield TreeEntry(rel_path, True, None, stat_result.st_mtime_ns)
+                yield TreeEntry(rel_path, True, None, stat_result.st_mtime_ns, stat_result.st_ctime_ns)
                 yield from walk(Path(entry.path), rel_path)
             else:
-                yield TreeEntry(rel_path, False, stat_result.st_size, stat_result.st_mtime_ns)
+                yield TreeEntry(
+                    rel_path,
+                    False,
+                    stat_result.st_size,
+                    stat_result.st_mtime_ns,
+                    stat_result.st_ctime_ns,
+                )
 
     yield from walk(root, "")

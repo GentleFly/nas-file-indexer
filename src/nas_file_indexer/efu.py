@@ -41,8 +41,14 @@ def write_efu(entries: Iterable[TreeEntry], stream: TextIO, prefix: str) -> None
         writer.writerow(efu_row(entry, prefix))
 
 
-def render_efu(entries: Iterable[TreeEntry], prefix: str) -> str:
+def render_efu(entries: Iterable[TreeEntry], prefix: str, *, filename_only: bool = False) -> str:
     """Render an EFU document into a string (useful for tests and small lists)."""
     buffer = io.StringIO(newline="")
-    write_efu(entries, buffer, prefix)
+    if filename_only:
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(("Filename",))
+        for entry in entries:
+            writer.writerow([format_efu_path(prefix, entry.rel_path, entry.is_dir)])
+    else:
+        write_efu(entries, buffer, prefix)
     return buffer.getvalue()

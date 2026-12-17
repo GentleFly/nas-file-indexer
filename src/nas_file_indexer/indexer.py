@@ -10,11 +10,11 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 
 from . import efu, plocate
 from .config import Config
-from .scanner import scan_tree
+from .scanner import TreeEntry, scan_tree
 
 
 class AlreadyRunningError(RuntimeError):
@@ -32,8 +32,17 @@ class RunStats:
     efu_file: Path | None
 
 
+@dataclass(frozen=True)
+class PublishResult:
+    entries: int
+    directories: int
+    files: int
+    plocate_db: Path
+    efu_file: Path | None
+
+
 @contextmanager
-def _output_lock(lock_path: Path) -> Iterator[None]:
+def output_lock(lock_path: Path) -> Iterator[None]:
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
@@ -43,6 +52,78 @@ def _output_lock(lock_path: Path) -> Iterator[None]:
         yield
     finally:
         os.close(fd)
+
+
+def publish_indexes(
+    config: Config,
+    entries: Iterable[TreeEntry],
+    logger: logging.Logger,
+    *,
+    efu_filename_only: bool = False,
+) -> PublishResult:
+    """Write the given entries to plocate.db and files.efu atomically."""
+    output_dir = config.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix=".nas-file-indexer-", dir=output_dir))
+    try:
+        list_path = temp_dir / "plocate.list"
+        db_path = temp_dir / config.plocate_name
+        efu_path: Path | None = temp_dir / config.efu_name if config.efu_enabled else None
+
+        entry_count = 0
+        directories = 0
+        files = 0
+
+        efu_stream = None
+        efu_csv = None
+        if efu_path is not None:
+            efu_stream = efu_path.open("w", encoding="utf-8", newline="")
+            efu_csv = csv.writer(efu_stream, lineterminator="\n")
+            if efu_filename_only:
+                efu_csv.writerow(("Filename",))
+            else:
+                efu_csv.writerow(efu.EFU_HEADER)
+
+        try:
+            with list_path.open("w", encoding="utf-8", newline="\n") as list_stream:
+                for entry in entries:
+                    entry_count += 1
+                    if entry.is_dir:
+                        directories += 1
+                    else:
+                        files += 1
+                    list_stream.write(
+                        plocate.format_plocate_path(config.plocate_prefix, entry.rel_path) + "\n"
+                    )
+                    if efu_csv is not None:
+                        if efu_filename_only:
+                            efu_csv.writerow([efu.format_efu_path(config.efu_prefix, entry.rel_path, entry.is_dir)])
+                        else:
+                            efu_csv.writerow(efu.efu_row(entry, config.efu_prefix))
+        finally:
+            if efu_stream is not None:
+                efu_stream.close()
+
+        plocate.build_plocate_db(list_path, db_path, config.plocate_build)
+
+        final_db = output_dir / config.plocate_name
+        os.chmod(db_path, 0o644)
+        os.replace(db_path, final_db)
+        final_efu = None
+        if efu_path is not None:
+            final_efu = output_dir / config.efu_name
+            os.chmod(efu_path, 0o644)
+            os.replace(efu_path, final_efu)
+
+        return PublishResult(
+            entries=entry_count,
+            directories=directories,
+            files=files,
+            plocate_db=final_db,
+            efu_file=final_efu,
+        )
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
@@ -55,79 +136,40 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
     output_dir.mkdir(parents=True, exist_ok=True)
     lock_path = output_dir / ".nas-file-indexer.lock"
 
-    with _output_lock(lock_path):
-        temp_dir = Path(tempfile.mkdtemp(prefix=".nas-file-indexer-", dir=output_dir))
-        try:
-            list_path = temp_dir / "plocate.list"
-            db_path = temp_dir / config.plocate_name
-            efu_path: Path | None = temp_dir / config.efu_name if config.efu_enabled else None
+    with output_lock(lock_path):
+        warnings = 0
 
-            entries = 0
-            directories = 0
-            files = 0
-            warnings = 0
+        def on_error(exc: OSError) -> None:
+            nonlocal warnings
+            warnings += 1
+            location = exc.filename or "unknown path"
+            log.warning("skipping %s: %s", location, exc.strerror or exc)
 
-            def on_error(exc: OSError) -> None:
-                nonlocal warnings
-                warnings += 1
-                location = exc.filename or "unknown path"
-                log.warning("skipping %s: %s", location, exc.strerror or exc)
+        result = publish_indexes(
+            config,
+            scan_tree(config.source_dir, config.excludes, on_error),
+            log,
+            efu_filename_only=False,
+        )
 
-            efu_stream = None
-            efu_csv = None
-            if efu_path is not None:
-                efu_stream = efu_path.open("w", encoding="utf-8", newline="")
-                efu_csv = csv.writer(efu_stream, lineterminator="\n")
-                efu_csv.writerow(efu.EFU_HEADER)
-
-            try:
-                with list_path.open("w", encoding="utf-8", newline="\n") as list_stream:
-                    for entry in scan_tree(config.source_dir, config.excludes, on_error):
-                        entries += 1
-                        if entry.is_dir:
-                            directories += 1
-                        else:
-                            files += 1
-                        list_stream.write(
-                            plocate.format_plocate_path(config.plocate_prefix, entry.rel_path) + "\n"
-                        )
-                        if efu_csv is not None:
-                            efu_csv.writerow(efu.efu_row(entry, config.efu_prefix))
-            finally:
-                if efu_stream is not None:
-                    efu_stream.close()
-
-            plocate.build_plocate_db(list_path, db_path, config.plocate_build)
-
-            final_db = output_dir / config.plocate_name
-            os.chmod(db_path, 0o644)
-            os.replace(db_path, final_db)
-            final_efu = None
-            if efu_path is not None:
-                final_efu = output_dir / config.efu_name
-                os.chmod(efu_path, 0o644)
-                os.replace(efu_path, final_efu)
-
-            duration = time.monotonic() - started
-            stats = RunStats(
-                entries=entries,
-                directories=directories,
-                files=files,
-                warnings=warnings,
-                duration_seconds=duration,
-                plocate_db=final_db,
-                efu_file=final_efu,
-            )
-            log.info(
-                "indexed %d entries (%d directories, %d files) in %.2fs; warnings=%d; db=%s%s",
-                stats.entries,
-                stats.directories,
-                stats.files,
-                stats.duration_seconds,
-                stats.warnings,
-                stats.plocate_db,
-                f"; efu={stats.efu_file}" if stats.efu_file else "",
-            )
-            return stats
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        duration = time.monotonic() - started
+        stats = RunStats(
+            entries=result.entries,
+            directories=result.directories,
+            files=result.files,
+            warnings=warnings,
+            duration_seconds=duration,
+            plocate_db=result.plocate_db,
+            efu_file=result.efu_file,
+        )
+        log.info(
+            "indexed %d entries (%d directories, %d files) in %.2fs; warnings=%d; db=%s%s",
+            stats.entries,
+            stats.directories,
+            stats.files,
+            stats.duration_seconds,
+            stats.warnings,
+            stats.plocate_db,
+            f"; efu={stats.efu_file}" if stats.efu_file else "",
+        )
+        return stats
