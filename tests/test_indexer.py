@@ -84,6 +84,31 @@ def test_run_once_with_relative_efu(tmp_path: Path) -> None:
     assert r"alexey\docs" + "\\" in filenames
 
 
+def test_run_once_with_output_inside_source_when_excluded(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    (source / "docs").mkdir(parents=True)
+    (source / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    output = source / "index"
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+        efu_prefix=r"\\server\share",
+        exclude_paths=("index",),
+    )
+    stats = run_once(config)
+
+    assert stats.files == 1
+    assert stats.directories == 1
+    assert output.joinpath(config.plocate_name).exists()
+    assert stats.efu_file is not None
+    rows = list(csv.reader(stats.efu_file.open(encoding="utf-8", newline="")))
+    names = {row[0] for row in rows[1:]}
+    assert r"\\server\share\docs\report.pdf" in names
+    assert all("index" not in name.split("\\") for name in names)
+
+
 def test_run_once_without_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"

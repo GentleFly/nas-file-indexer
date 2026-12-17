@@ -95,6 +95,7 @@ Everything can be configured with CLI flags or environment variables; CLI flags 
 | `--efu-prefix` | `EFU_PREFIX` | `\\server\share` | Windows/UNC prefix written into EFU paths |
 | `--efu-relative` / `--no-efu-relative` | `EFU_RELATIVE` | `false` | Write EFU paths relative to the EFU file location; ignores `EFU_PREFIX` |
 | `--exclude` | `EXCLUDES` | `.git,.hg,.svn` | Comma-separated fnmatch patterns matched against basenames |
+| `--exclude-path` | `EXCLUDE_PATHS` | empty | Comma-separated relative paths/subtrees under `SOURCE_DIR` to skip |
 | `--once` | — | off | Run one index pass and exit |
 | `--incremental` | `INCREMENTAL` | `false` | Use SQLite catalog + inotify + directory-mtime reconciliation |
 | `--catalog-name` | `CATALOG_NAME` | `catalog.sqlite3` | SQLite catalog file name in `OUTPUT_DIR` |
@@ -149,6 +150,37 @@ EFU path:            \\server\share\docs\report.pdf
 ```
 
 A mapped drive prefix such as `U:` also works.
+
+### Excluding paths
+
+`EXCLUDES` matches basenames (`.git`, `*.tmp`). `EXCLUDE_PATHS` excludes specific paths relative to `SOURCE_DIR`, including whole subtrees:
+
+```bash
+nas-file-indexer --exclude-path alexey/cache --exclude-path alexey/tmp --once
+```
+
+or:
+
+```yaml
+environment:
+  EXCLUDE_PATHS: alexey/cache,alexey/tmp
+```
+
+Rules:
+
+- paths are relative to `SOURCE_DIR`; absolute paths and `.`/`..` components are rejected;
+- excluding a directory excludes everything below it;
+- output directory must not equal `SOURCE_DIR`;
+- `OUTPUT_DIR` may be inside `SOURCE_DIR` only when its relative path is excluded, for example:
+
+```yaml
+environment:
+  SOURCE_DIR: /data
+  OUTPUT_DIR: /data/index
+  EXCLUDE_PATHS: index
+```
+
+This allows keeping `plocate.db`, `files.efu`, and the SQLite catalog in the shared tree without indexing the output directory or creating inotify loops.
 
 ### Relative EFU paths
 

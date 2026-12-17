@@ -12,6 +12,39 @@ class ConfigError(ValueError):
     """Invalid indexer configuration."""
 
 
+def normalize_exclude_paths(paths: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """Validate and normalize paths relative to SOURCE_DIR."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in paths:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            raise ConfigError(f"exclude path must be relative to SOURCE_DIR, got {text!r}")
+        parts = text.split("/")
+        if any(part in {".", ".."} for part in parts):
+            raise ConfigError(f"exclude path must not contain '.' or '..': {text!r}")
+        normalized = "/".join(part for part in parts if part)
+        if not normalized:
+            raise ConfigError(f"exclude path must not be empty: {text!r}")
+        if normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return tuple(result)
+
+
+def is_path_excluded(rel_path: str, exclude_paths: tuple[str, ...]) -> bool:
+    """Return True when rel_path equals or lies below an excluded relative path."""
+    for raw in exclude_paths:
+        pattern = str(raw).strip("/")
+        if pattern and (rel_path == pattern or rel_path.startswith(pattern + "/")):
+            return True
+    return False
+
+
 def parse_duration(value: str) -> float:
     """Parse a duration such as 30m, 6h, 24h or 1d into seconds."""
     text = str(value).strip().lower()
@@ -38,6 +71,7 @@ class Config:
     efu_prefix: str = DEFAULT_EFU_PREFIX
     efu_relative: bool = False
     excludes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_EXCLUDES)
+    exclude_paths: tuple[str, ...] = ()
     interval_seconds: float = 24 * 3600
     plocate_name: str = "plocate.db"
     efu_name: str = "files.efu"
@@ -51,11 +85,20 @@ class Config:
         if not source.is_dir():
             raise ConfigError(f"source directory does not exist or is not a directory: {self.source_dir}")
 
+        normalized_exclude_paths = normalize_exclude_paths(self.exclude_paths)
+
         output = self.output_dir.resolve()
-        if output == source or output.is_relative_to(source):
+        if output == source:
             raise ConfigError(
-                f"output directory {self.output_dir} must not be inside source directory {self.source_dir}"
+                f"output directory {self.output_dir} must not be the source directory {self.source_dir}"
             )
+        if output.is_relative_to(source):
+            rel_output = output.relative_to(source).as_posix()
+            if not is_path_excluded(rel_output, normalized_exclude_paths):
+                raise ConfigError(
+                    f"output directory {self.output_dir} is inside source directory "
+                    f"{self.source_dir}; add {rel_output!r} to EXCLUDE_PATHS to allow it"
+                )
         if self.output_dir.exists() and not self.output_dir.is_dir():
             raise ConfigError(f"output path exists and is not a directory: {self.output_dir}")
 

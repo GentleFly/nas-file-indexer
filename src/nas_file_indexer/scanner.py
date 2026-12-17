@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
+from .config import is_path_excluded
+
 
 @dataclass(frozen=True)
 class TreeEntry:
@@ -23,6 +25,7 @@ def scan_tree(
     root: Path,
     excludes: tuple[str, ...] = (),
     on_error: ErrorHandler | None = None,
+    exclude_paths: tuple[str, ...] = (),
 ) -> Iterator[TreeEntry]:
     """Yield directory entries under *root* in deterministic name order.
 
@@ -53,6 +56,8 @@ def scan_tree(
                 continue
 
             rel_path = f"{prefix}/{entry.name}" if prefix else entry.name
+            if is_path_excluded(rel_path, exclude_paths):
+                continue
             try:
                 stat_result = entry.stat(follow_symlinks=False)
                 is_dir = entry.is_dir(follow_symlinks=False)

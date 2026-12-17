@@ -10,6 +10,8 @@ from nas_file_indexer.config import (
     DEFAULT_EXCLUDES,
     Config,
     ConfigError,
+    is_path_excluded,
+    normalize_exclude_paths,
     parse_duration,
 )
 from nas_file_indexer.efu import efu_row, format_efu_path, format_timestamp, render_efu
@@ -40,7 +42,7 @@ def test_config_rejects_output_inside_source(tmp_path) -> None:
         output_dir=tmp_path / "index",
         plocate_prefix="/mnt/nas/data",
     )
-    with pytest.raises(ConfigError, match="must not be inside source"):
+    with pytest.raises(ConfigError, match="inside source directory"):
         config.validate()
 
 
@@ -81,6 +83,43 @@ def test_config_allows_relative_efu_without_prefix(tmp_path) -> None:
         efu_relative=True,
     )
     config.validate()
+
+
+def test_normalize_exclude_paths_and_matching() -> None:
+    assert normalize_exclude_paths(["index/", "alexey/cache", "", "alexey/cache"]) == (
+        "index",
+        "alexey/cache",
+    )
+    assert is_path_excluded("alexey/cache", ("alexey/cache",)) is True
+    assert is_path_excluded("alexey/cache/sub/file.txt", ("alexey/cache",)) is True
+    assert is_path_excluded("alexey/cache2/file.txt", ("alexey/cache",)) is False
+    with pytest.raises(ConfigError):
+        normalize_exclude_paths(["../etc"])
+    with pytest.raises(ConfigError):
+        normalize_exclude_paths(["."])
+    with pytest.raises(ConfigError):
+        normalize_exclude_paths(["/absolute/path"])
+
+
+def test_config_allows_output_inside_source_only_when_excluded(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    output = source / "index"
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+    )
+    with pytest.raises(ConfigError, match="EXCLUDE_PATHS"):
+        config.validate()
+
+    excluded = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+        exclude_paths=("index",),
+    )
+    excluded.validate()
 
 
 def test_default_excludes() -> None:

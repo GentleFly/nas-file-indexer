@@ -15,6 +15,7 @@ from .config import (
     DEFAULT_EXCLUDES,
     Config,
     ConfigError,
+    normalize_exclude_paths,
     parse_duration,
 )
 from .incremental import run_incremental_daemon, run_incremental_once
@@ -74,6 +75,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="basename pattern to skip (repeatable; env EXCLUDES is comma-separated)",
     )
+    parser.add_argument(
+        "--exclude-path",
+        action="append",
+        default=None,
+        help="relative path/subtree under SOURCE_DIR to skip (repeatable; env EXCLUDE_PATHS is comma-separated)",
+    )
     parser.add_argument("--once", action="store_true", help="run one index pass and exit")
     parser.add_argument(
         "--incremental",
@@ -105,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _make_config(args: argparse.Namespace) -> Config:
     excludes = tuple(args.exclude) if args.exclude else _split_excludes(os.environ.get("EXCLUDES", ",".join(DEFAULT_EXCLUDES)))
+    raw_exclude_paths = args.exclude_path or _split_excludes(os.environ.get("EXCLUDE_PATHS", ""))
+    exclude_paths = normalize_exclude_paths(raw_exclude_paths)
     plocate_prefix = args.plocate_prefix or args.source
     config = Config(
         source_dir=Path(args.source),
@@ -114,6 +123,7 @@ def _make_config(args: argparse.Namespace) -> Config:
         efu_prefix=args.efu_prefix,
         efu_relative=args.efu_relative,
         excludes=excludes,
+        exclude_paths=exclude_paths,
         interval_seconds=parse_duration(args.interval),
         plocate_name=args.plocate_name,
         efu_name=args.efu_name,

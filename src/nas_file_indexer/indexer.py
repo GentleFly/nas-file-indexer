@@ -148,7 +148,12 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
 
         result = publish_indexes(
             config,
-            scan_tree(config.source_dir, config.excludes, on_error),
+            scan_tree(
+                config.source_dir,
+                config.excludes,
+                on_error,
+                exclude_paths=config.exclude_paths,
+            ),
             log,
             efu_filename_only=False,
         )

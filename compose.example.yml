@@ -18,3 +18,5 @@ services:
       PUBLISH_DELAY: 5s
       INTERVAL: 24h
       EXCLUDES: .git,.hg,.svn
+      # EXCLUDE_PATHS: alexey/cache,alexey/tmp
+      # Required if OUTPUT_DIR is inside SOURCE_DIR, e.g. EXCLUDE_PATHS: index

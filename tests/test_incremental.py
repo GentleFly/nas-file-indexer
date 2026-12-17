@@ -164,6 +164,40 @@ def test_incremental_handles_delete_and_directory_rename(tmp_path: Path) -> None
     assert r"\\truenas\users\alexey\docs" + "\\" not in names
 
 
+def test_incremental_exclude_paths_and_output_inside_source(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = source / "index"
+    create_tree(source)
+    (source / "alexey" / "cache").mkdir()
+    (source / "alexey" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    config = make_config(
+        tmp_path,
+        source,
+        output,
+        exclude_paths=("index", "alexey/cache"),
+    )
+
+    first = run_incremental_once(config)
+    assert first.initialized is True
+    assert first.files == 2
+    rows = efu_rows(output / config.efu_name)
+    names = {row[0] for row in rows[1:]}
+    assert not any("cache" in name for name in names)
+    assert not any("index" in name for name in names)
+
+    second = run_incremental_once(config)
+    assert second.initialized is False
+    assert second.changed is False
+    assert second.published is False
+
+    changed_config = make_config(tmp_path, source, output, exclude_paths=("index",))
+    third = run_incremental_once(changed_config)
+    assert third.initialized is True
+    rows = efu_rows(output / changed_config.efu_name)
+    names = {row[0] for row in rows[1:]}
+    assert r"\\truenas\users\alexey\cache\hidden.txt" in names
+
+
 def test_incremental_rebuilds_catalog_when_excludes_change(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
@@ -274,6 +308,8 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
     create_tree(source)
+    (source / "alexey" / "cache").mkdir()
+    (source / "alexey" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
     code = main(
         [
             "--source",
@@ -283,6 +319,8 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
             "--plocate-prefix",
             "/mnt/nas/users",
             "--efu-relative",
+            "--exclude-path",
+            "alexey/cache",
             "--incremental",
             "--once",
         ]
@@ -293,4 +331,6 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     assert (output / "catalog.sqlite3").exists()
     rows = efu_rows(output / "files.efu")
     assert rows[0] == ["Filename"]
-    assert r"alexey\docs\report.pdf" in {row[0] for row in rows[1:]}
+    names = {row[0] for row in rows[1:]}
+    assert r"alexey\docs\report.pdf" in names
+    assert r"alexey\cache\hidden.txt" not in names

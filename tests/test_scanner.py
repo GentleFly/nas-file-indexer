@@ -32,6 +32,24 @@ def test_scan_tree_is_sorted_and_skips_symlinks(tmp_path: Path) -> None:
     assert entries[0].size is None
 
 
+def test_scan_tree_excludes_relative_paths_and_subtrees(tmp_path: Path) -> None:
+    (tmp_path / "a" / "cache").mkdir(parents=True)
+    (tmp_path / "a" / "keep.txt").write_text("keep", encoding="utf-8")
+    (tmp_path / "a" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "skip.txt").write_text("skip", encoding="utf-8")
+    (tmp_path / "b" / "keep.txt").write_text("keep", encoding="utf-8")
+
+    entries = list(scan_tree(tmp_path, exclude_paths=("a/cache", "b/skip.txt")))
+
+    assert [entry.rel_path for entry in entries] == [
+        "a",
+        "a/keep.txt",
+        "b",
+        "b/keep.txt",
+    ]
+
+
 def test_scan_tree_reports_errors_and_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "good.txt").write_text("ok", encoding="utf-8")
     (tmp_path / "bad").mkdir()
