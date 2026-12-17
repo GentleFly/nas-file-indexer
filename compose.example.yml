@@ -1,6 +1,6 @@
 services:
   nas-file-indexer:
-    image: ghcr.io/your-org/nas-file-indexer:latest
+    image: ghcr.io/gentlefly/nas-file-indexer:latest
     restart: unless-stopped
     read_only: true
     volumes:

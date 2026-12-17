@@ -1,5 +1,8 @@
 # nas-file-indexer
 
+[![Build and publish container](https://github.com/GentleFly/nas-file-indexer/actions/workflows/docker.yml/badge.svg)](https://github.com/GentleFly/nas-file-indexer/actions/workflows/docker.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Lightweight filename indexer for mounted directory trees.
 
 It walks a source directory and publishes two artifacts:
@@ -16,6 +19,14 @@ No web interface, no content indexing, no database server. Only filenames, direc
 - Index any mounted directory: SMB, NFS, external disks, backup storage, etc.
 
 ## Quick start
+
+Prebuilt images are published to GitHub Container Registry from the `main` branch and version tags:
+
+```bash
+docker pull ghcr.io/gentlefly/nas-file-indexer:latest
+```
+
+Build locally:
 
 ```bash
 docker build -t nas-file-indexer .
