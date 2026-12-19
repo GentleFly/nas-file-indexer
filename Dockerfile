@@ -1,6 +1,6 @@
 FROM debian:bookworm-slim
 
-ARG VERSION=0.7.0
+ARG VERSION=0.8.0
 LABEL org.opencontainers.image.title="nas-file-indexer" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="MIT" \
