@@ -1,7 +1,7 @@
 images:
   image:
     repository: ghcr.io/gentlefly/nas-file-indexer
-    tag: "0.7.0@sha256:1788cf0caa7945aa829af2f6753b2e0b8ee5d1961cd1ada35f78325a4be8bfc5"
+    tag: "0.8.0@sha256:db2fcb847eb7bebf968d8a68a86492362094586965badb718ff55b57f493256d"
   container_utils_image:
     repository: ghcr.io/truenas/containers/container-utils
     tag: "1.1.2@sha256:6ddfdc314af9d18cfacb836ad266ef0ed91fecaa3686b20be72e464972860c08"
