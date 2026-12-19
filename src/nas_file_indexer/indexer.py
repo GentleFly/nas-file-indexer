@@ -15,7 +15,7 @@ from typing import Iterable, Iterator
 
 from . import efu, plocate
 from .config import Config, Source
-from .scanner import TreeEntry, scan_tree
+from .scanner import TreeEntry, invalid_path_reason, scan_tree
 
 
 class AlreadyRunningError(RuntimeError):
@@ -166,6 +166,10 @@ def publish_indexes(
                     else:
                         source = default_source
                         entry = item
+                    reason = invalid_path_reason(entry.rel_path)
+                    if reason:
+                        logger.warning("skipping %s: %s", entry.rel_path, reason)
+                        continue
                     entry_count += 1
                     if entry.is_dir:
                         directories += 1

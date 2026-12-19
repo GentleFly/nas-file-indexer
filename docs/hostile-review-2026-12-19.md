@@ -25,12 +25,12 @@ Working branch: `fix/adversarial-review`.
 
 ## Step 3 — Filenames, timestamps, and configuration validation
 
-- [ ] Handle non-UTF-8 filenames without aborting full or incremental indexing; add explicit encoding policy.
-- [ ] Reject/skip newline-containing names instead of letting them inject entries into `plocate.db`.
-- [ ] Make EFU timestamp conversion integer-based, bounded, and non-fatal.
-- [ ] Catch invalid UTF-8 TOML as `ConfigError`; reject empty/whitespace-only paths, config paths, names, and `plocate_build`.
-- [ ] Reject Windows-style absolute exclude paths/drive prefixes and normalize/validate prefixes.
-- [ ] Always auto-exclude EFU artifact when `OUTPUT_DIR == SOURCE_DIR` regardless of `efu_enabled`; prevent stale EFU after toggles.
+- [x] Handle non-UTF-8 filenames without aborting full or incremental indexing; add explicit encoding policy.
+- [x] Reject/skip newline-containing names instead of letting them inject entries into `plocate.db`.
+- [x] Make EFU timestamp conversion integer-based, bounded, and non-fatal.
+- [x] Catch invalid UTF-8 TOML as `ConfigError`; reject empty/whitespace-only paths, config paths, names, and `plocate_build`.
+- [x] Reject Windows-style absolute exclude paths/drive prefixes and normalize/validate prefixes.
+- [x] Always auto-exclude EFU artifact when `OUTPUT_DIR == SOURCE_DIR` regardless of `efu_enabled`; prevent stale EFU after toggles.
 - [ ] Redact/sanitize any remaining private fixture names in public examples/tests (Step 6).
 
 ## Step 4 — Incremental daemon correctness and performance

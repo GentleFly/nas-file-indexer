@@ -21,7 +21,7 @@ from .indexer import (
     output_lock,
     publish_indexes,
 )
-from .scanner import TreeEntry, scan_tree
+from .scanner import TreeEntry, invalid_path_reason, scan_tree
 from .watcher import (
     IN_DELETE_SELF,
     IN_IGNORED,
@@ -427,6 +427,10 @@ def _scan_directory(
     normalized_exclude_paths = config.effective_exclude_paths(source)
     excludes = config.effective_excludes(source)
     for entry in raw_entries:
+        reason = invalid_path_reason(entry.name)
+        if reason:
+            logger.warning("skipping %s: %s", entry.path, reason)
+            continue
         if _excluded(entry.name, excludes):
             continue
         if entry.is_symlink():

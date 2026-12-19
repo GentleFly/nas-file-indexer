@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 from dataclasses import dataclass
@@ -19,6 +20,19 @@ class TreeEntry:
 
 
 ErrorHandler = Callable[[OSError], None]
+
+
+def invalid_path_reason(path: str) -> str | None:
+    """Return why a path/name cannot be represented safely in both indexes."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return "path is not valid UTF-8"
+    if "\n" in path or "\r" in path:
+        return "path contains a newline or carriage return"
+    if "\0" in path:
+        return "path contains a NUL byte"
+    return None
 
 
 def scan_tree(
@@ -50,6 +64,10 @@ def scan_tree(
             return
 
         for entry in entries:
+            reason = invalid_path_reason(entry.name)
+            if reason:
+                report(OSError(errno.EILSEQ, reason, str(Path(entry.path))))
+                continue
             if excluded(entry.name):
                 continue
             if entry.is_symlink():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import tomllib
@@ -26,8 +27,10 @@ def normalize_exclude_paths(paths: Iterable[str]) -> tuple[str, ...]:
         text = str(raw).strip()
         if not text:
             continue
-        if text.startswith("/"):
-            raise ConfigError(f"exclude path must be relative to the source root, got {text!r}")
+        if text.startswith("/") or text.startswith("\\") or "\\" in text or re.match(r"^[A-Za-z]:", text):
+            raise ConfigError(f"exclude path must be a relative POSIX path, got {text!r}")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ConfigError(f"exclude path must not contain control characters: {text!r}")
         parts = text.split("/")
         if any(part in {".", ".."} for part in parts):
             raise ConfigError(f"exclude path must not contain '.' or '..': {text!r}")
@@ -66,11 +69,14 @@ def parse_duration(value: object) -> float:
         raise ConfigError(
             f"invalid interval {value!r}; expected a number with optional s/m/h/d suffix"
         )
-    amount = float(match.group(1))
-    unit = match.group(2) or "s"
-    multiplier = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}[unit]
-    seconds = amount * multiplier
-    if seconds <= 0:
+    try:
+        amount = float(match.group(1))
+        unit = match.group(2) or "s"
+        multiplier = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}[unit]
+        seconds = amount * multiplier
+    except (OverflowError, ValueError) as exc:
+        raise ConfigError(f"invalid interval {value!r}") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
         raise ConfigError("interval must be greater than zero")
     return seconds
 
@@ -173,12 +179,25 @@ class Config:
         validated_exclude_paths: dict[str, tuple[str, ...]] = {}
         for source, key in zip(sources, keys):
             label = f"source {key!r}"
+            if source.name and any(ord(ch) < 32 or ord(ch) == 127 for ch in source.name):
+                raise ConfigError(f"source name must not contain control characters: {source.name!r}")
             source_root = source.source_dir.resolve()
             if not source_root.is_dir():
                 raise ConfigError(
                     f"source directory for {label} does not exist or is not a directory: "
                     f"{source.source_dir}"
                 )
+
+            prefixes = (
+                ("PLOCATE_PREFIX", source.plocate_prefix),
+                ("EFU_PREFIX", source.efu_prefix),
+                ("EFU_RELATIVE_PREFIX", source.efu_relative_prefix),
+            )
+            for prefix_label, value in prefixes:
+                if value != value.strip():
+                    raise ConfigError(f"{prefix_label} must not have leading or trailing whitespace for {label}")
+                if any(ch in value for ch in ("\n", "\r", "\0")):
+                    raise ConfigError(f"{prefix_label} must not contain control characters for {label}")
 
             if not source.plocate_prefix.strip():
                 raise ConfigError(f"PLOCATE_PREFIX must not be empty for {label}")
@@ -227,15 +246,19 @@ class Config:
             ("CATALOG_NAME", self.catalog_name),
         ]
         for label, name in names:
-            if not name or name in {".", ".."} or "/" in name or "\\" in name:
+            if not name or not name.strip() or name != name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
                 raise ConfigError(f"{label} must be a plain file name, got {name!r}")
             if name == ".nas-file-indexer.lock" or name.startswith(".nas-file-indexer-"):
                 raise ConfigError(f"{label} conflicts with an internal indexer artifact: {name!r}")
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+                raise ConfigError(f"{label} must not contain control characters, got {name!r}")
 
         if self.efu_enabled and self.efu_name == self.plocate_name:
             raise ConfigError("EFU_NAME and PLOCATE_NAME must be different")
         if self.catalog_name in {self.plocate_name, self.efu_name}:
             raise ConfigError("CATALOG_NAME must differ from output file names")
+        if not self.plocate_build or not self.plocate_build.strip():
+            raise ConfigError("PLOCATE_BUILD must not be empty")
 
     def output_is_source_root(self, source: Source | None = None) -> bool:
         """Return True when a source root and OUTPUT_DIR point to the same directory."""
@@ -340,7 +363,7 @@ def load_config_file(path: str | os.PathLike[str]) -> Config:
             data = tomllib.load(stream)
     except OSError as exc:
         raise ConfigError(f"cannot read config file {config_path}: {exc}") from exc
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ConfigError(f"invalid TOML in {config_path}: {exc}") from exc
 
     _check_unknown_keys(data, _TOML_TOP_LEVEL_KEYS, "config file")
@@ -351,8 +374,12 @@ def load_config_file(path: str | os.PathLike[str]) -> Config:
             "config file must contain at least one [[sources]] table"
         )
 
-    output_value = data.get("output_dir", DEFAULT_OUTPUT_DIR)
-    output_dir = Path(_toml_string(output_value, "output_dir"))
+    output_text = _toml_string(data.get("output_dir", DEFAULT_OUTPUT_DIR), "output_dir")
+    if not output_text.strip():
+        raise ConfigError("output_dir must not be empty")
+    if output_text != output_text.strip():
+        raise ConfigError("output_dir must not have leading or trailing whitespace")
+    output_dir = Path(output_text)
     efu_enabled = _toml_bool(data.get("efu_enabled", True), "efu_enabled")
     plocate_name = _toml_string(data.get("plocate_name", "plocate.db"), "plocate_name")
     efu_name = _toml_string(data.get("efu_name", "files.efu"), "efu_name")
@@ -373,6 +400,8 @@ def load_config_file(path: str | os.PathLike[str]) -> Config:
         source_text = _toml_string(raw["source"], f"{label}.source")
         if not source_text.strip():
             raise ConfigError(f"{label}.source must not be empty")
+        if source_text != source_text.strip():
+            raise ConfigError(f"{label}.source must not have leading or trailing whitespace")
         name = _toml_string(raw.get("name", ""), f"{label}.name")
         plocate_prefix = _toml_string(
             raw.get("plocate_prefix", source_text),
@@ -485,7 +514,7 @@ def parse_root_specs(specs: list[str] | tuple[str, ...]) -> tuple[Source, ...]:
                 raise ConfigError(f"{label} repeats key {key!r}")
             values[key] = raw_value.strip()
 
-        if "source" not in values or not values["source"]:
+        if "source" not in values or not values["source"] or not values["source"].strip():
             raise ConfigError(f"{label} requires source=...")
         source_text = values["source"]
         name = values.get("name", "")
