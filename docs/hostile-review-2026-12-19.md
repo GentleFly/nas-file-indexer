@@ -31,17 +31,18 @@ Working branch: `fix/adversarial-review`.
 - [x] Catch invalid UTF-8 TOML as `ConfigError`; reject empty/whitespace-only paths, config paths, names, and `plocate_build`.
 - [x] Reject Windows-style absolute exclude paths/drive prefixes and normalize/validate prefixes.
 - [x] Always auto-exclude EFU artifact when `OUTPUT_DIR == SOURCE_DIR` regardless of `efu_enabled`; prevent stale EFU after toggles.
-- [ ] Redact/sanitize any remaining private fixture names in public examples/tests (Step 6).
+- [x] Redact/sanitize any remaining private fixture names in public examples/tests (Step 6).
 
 ## Step 4 — Incremental daemon correctness and performance
 
-- [ ] Reconcile/startup must avoid double full tree walk and repeated path/config resolution; cache per-source config.
-- [ ] Track directory inode/device or replacement so recreated/replaced directories rescan new contents and refresh watches; `IN_MOVE_SELF` invalidates stale mappings.
-- [ ] Preserve catalog/outputs on transient source-root/stat/scandir failures; only clear on genuine deletion; failed scanned directories must be retried.
-- [ ] Do not treat transient per-entry stat failures as deletions.
-- [ ] Ignore excluded paths/events and metadata-only changes for dirty/publish decisions; add capped debounce deadline.
-- [ ] Catch per-iteration daemon errors, retry reconcile sooner after failure, close watchers in `finally`, handle `select` errors, and avoid stale watch fallback surprises.
-- [ ] Address recursion/memory limits for deep/very large directories where practical.
+- [x] Reconcile/startup must avoid double full tree walk and repeated path/config resolution; cache per-source config.
+- [x] Track directory inode/device or replacement so recreated/replaced directories rescan new contents and refresh watches; `IN_MOVE_SELF` invalidates stale mappings.
+- [x] Preserve catalog/outputs on transient source-root/stat/scandir failures; only clear on genuine deletion; failed scanned directories must be retried.
+- [x] Do not treat transient per-entry stat failures as deletions.
+- [x] Ignore excluded paths/events and metadata-only changes for dirty/publish decisions; add capped debounce deadline.
+- [x] Catch per-iteration daemon errors, retry reconcile sooner after failure, close watchers in `finally`, handle `select` errors, and avoid stale watch fallback surprises.
+- [~] Address recursion/memory limits for deep/very large directories where practical (recursive traversal and flat-directory materialization remain; deferred optimization).
+- [ ] Precheck `fs.inotify.max_user_watches` / offer partial-watch fallback rather than dropping all watches for a source on watch-limit errors (deferred operational improvement).
 
 ## Step 5 — TrueNAS Apps packaging
 
@@ -53,9 +54,11 @@ Working branch: `fix/adversarial-review`.
 
 ## Step 6 — CI, supply chain, licensing, documentation, repo hygiene
 
-- [ ] Pin/limit GitHub Actions permissions and action versions; run tests on pull requests.
-- [ ] Copy `LICENSE` into the image, document `plocate`/third-party notices, add image provenance/digest/version checks.
-- [ ] Harden Dockerfile/examples (`--read-only`, non-root/user, cap-drop, no-new-privileges) and `.gitignore`/`.dockerignore`.
-- [ ] Replace personal names/usernames/hostnames in public examples and tests with generic fixtures; fix author spelling consistency.
-- [ ] Correct README claims (per-file atomicity, limitations) and document icon provenance/CDN placeholder.
-- [ ] Run full test suite and packaging check after each step; commit each step separately.
+- [x] Pin/limit GitHub Actions permissions and action versions; run tests on pull requests.
+- [x] Copy `LICENSE` into the image, document `plocate`/third-party notices, add image provenance/digest/version checks.
+- [x] Harden Dockerfile/examples (`--read-only`, non-root/user, cap-drop, no-new-privileges) and `.gitignore`/`.dockerignore`.
+- [x] Replace personal names/usernames/hostnames in public examples and tests with generic fixtures; fix author spelling consistency.
+- [x] Correct README claims (per-file atomicity, limitations) and document icon provenance/CDN placeholder.
+- [x] Run full test suite and packaging check after each step; commit each step separately.
+- [~] Rewrite git history to remove the historical personal email/name — requires an explicit decision and force-push; not done here.
+- [ ] After merging this branch and publishing a new image tag, update `packaging/truenas-app/.../ix_values.yaml` digest (the draft currently pins the already-published 0.7.0 image, which predates these fixes).

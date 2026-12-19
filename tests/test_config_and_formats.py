@@ -112,13 +112,13 @@ def test_config_relative_efu_prefix_validation(tmp_path) -> None:
 
 
 def test_normalize_exclude_paths_and_matching() -> None:
-    assert normalize_exclude_paths(["index/", "alexey/cache", "", "alexey/cache"]) == (
+    assert normalize_exclude_paths(["index/", "alice/cache", "", "alice/cache"]) == (
         "index",
-        "alexey/cache",
+        "alice/cache",
     )
-    assert is_path_excluded("alexey/cache", ("alexey/cache",)) is True
-    assert is_path_excluded("alexey/cache/sub/file.txt", ("alexey/cache",)) is True
-    assert is_path_excluded("alexey/cache2/file.txt", ("alexey/cache",)) is False
+    assert is_path_excluded("alice/cache", ("alice/cache",)) is True
+    assert is_path_excluded("alice/cache/sub/file.txt", ("alice/cache",)) is True
+    assert is_path_excluded("alice/cache2/file.txt", ("alice/cache",)) is False
     with pytest.raises(ConfigError):
         normalize_exclude_paths(["../etc"])
     with pytest.raises(ConfigError):
@@ -185,8 +185,8 @@ def test_default_excludes() -> None:
 
 
 def test_format_plocate_path() -> None:
-    assert format_plocate_path("/mnt/nas/users", "alexey/docs/file.txt") == "/mnt/nas/users/alexey/docs/file.txt"
-    assert format_plocate_path("/mnt/nas/users/", "alexey") == "/mnt/nas/users/alexey"
+    assert format_plocate_path("/mnt/nas/users", "alice/docs/file.txt") == "/mnt/nas/users/alice/docs/file.txt"
+    assert format_plocate_path("/mnt/nas/users/", "alice") == "/mnt/nas/users/alice"
     assert format_plocate_path("/", "etc/hosts") == "/etc/hosts"
 
 

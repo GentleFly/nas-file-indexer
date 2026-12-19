@@ -20,10 +20,10 @@ pytestmark = pytest.mark.skipif(
 def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
-    (source / "alexey" / "docs").mkdir(parents=True)
-    (source / "anastasia").mkdir(parents=True)
-    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
-    (source / "anastasia" / "Мой фильм.mp4").write_text("video", encoding="utf-8")
+    (source / "alice" / "docs").mkdir(parents=True)
+    (source / "bob").mkdir(parents=True)
+    (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    (source / "bob" / "Пример фильма.mp4").write_text("video", encoding="utf-8")
     (source / ".git").mkdir()
     (source / ".git" / "config").write_text("ignored", encoding="utf-8")
 
@@ -32,7 +32,7 @@ def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
         output_dir=output,
         plocate_prefix="/mnt/nas/users",
         efu_enabled=True,
-        efu_prefix=r"\\truenas\users",
+        efu_prefix=r"\\server\users",
     )
     stats = run_once(config)
 
@@ -49,22 +49,22 @@ def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "/mnt/nas/users/anastasia/Мой фильм.mp4" in result.stdout.splitlines()
+    assert "/mnt/nas/users/bob/Пример фильма.mp4" in result.stdout.splitlines()
 
     with stats.efu_file.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.reader(stream))
     assert rows[0] == ["Filename", "Size", "Date Modified"]
     filenames = {row[0] for row in rows[1:]}
-    assert r"\\truenas\users\alexey\docs\report.pdf" in filenames
-    assert r"\\truenas\users\anastasia\Мой фильм.mp4" in filenames
-    assert r"\\truenas\users\alexey\docs" + "\\" in filenames
+    assert r"\\server\users\alice\docs\report.pdf" in filenames
+    assert r"\\server\users\bob\Пример фильма.mp4" in filenames
+    assert r"\\server\users\alice\docs" + "\\" in filenames
 
 
 def test_run_once_with_relative_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
-    (source / "alexey" / "docs").mkdir(parents=True)
-    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    (source / "alice" / "docs").mkdir(parents=True)
+    (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
 
     config = Config(
         source_dir=source,
@@ -80,15 +80,15 @@ def test_run_once_with_relative_efu(tmp_path: Path) -> None:
         rows = list(csv.reader(stream))
     assert rows[0] == ["Filename", "Size", "Date Modified"]
     filenames = {row[0] for row in rows[1:]}
-    assert r"alexey\docs\report.pdf" in filenames
-    assert r"alexey\docs" + "\\" in filenames
+    assert r"alice\docs\report.pdf" in filenames
+    assert r"alice\docs" + "\\" in filenames
 
 
 def test_run_once_with_relative_efu_prefix(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
-    (source / "alexey" / "docs").mkdir(parents=True)
-    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    (source / "alice" / "docs").mkdir(parents=True)
+    (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
 
     config = Config(
         source_dir=source,
@@ -104,8 +104,8 @@ def test_run_once_with_relative_efu_prefix(tmp_path: Path) -> None:
     with stats.efu_file.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.reader(stream))
     filenames = {row[0] for row in rows[1:]}
-    assert r"..\alexey\docs\report.pdf" in filenames
-    assert r"..\alexey\docs" + "\\" in filenames
+    assert r"..\alice\docs\report.pdf" in filenames
+    assert r"..\alice\docs" + "\\" in filenames
 
 
 def test_run_once_with_output_equal_source_excludes_its_artifacts(tmp_path: Path) -> None:

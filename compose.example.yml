@@ -3,6 +3,10 @@ services:
     image: ghcr.io/gentlefly/nas-file-indexer:latest
     restart: unless-stopped
     read_only: true
+    user: "${PUID:-568}:${PGID:-568}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The output bind directory must be writable by PUID:PGID (default 568:568).
     # Multi-source TOML configuration (recommended when indexing more than one root).
     # See config.example.toml and mount it read-only:
     # volumes:
@@ -27,5 +31,5 @@ services:
       PUBLISH_DELAY: 5s
       INTERVAL: 24h
       EXCLUDES: .git,.hg,.svn
-      # EXCLUDE_PATHS: alexey/cache,alexey/tmp
+      # EXCLUDE_PATHS: alice/cache,alice/tmp
       # Required if OUTPUT_DIR is inside SOURCE_DIR, e.g. EXCLUDE_PATHS: index

@@ -30,7 +30,7 @@ def make_config(tmp_path: Path, source: Path, output: Path, **overrides) -> Conf
         output_dir=output,
         plocate_prefix="/mnt/nas/users",
         efu_enabled=True,
-        efu_prefix=r"\\truenas\users",
+        efu_prefix=r"\\server\users",
         incremental=True,
         interval_seconds=3600,
         publish_delay_seconds=0.05,
@@ -40,10 +40,10 @@ def make_config(tmp_path: Path, source: Path, output: Path, **overrides) -> Conf
 
 
 def create_tree(source: Path) -> None:
-    (source / "alexey" / "docs").mkdir(parents=True)
-    (source / "anastasia").mkdir(parents=True)
-    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
-    (source / "anastasia" / "Мой фильм.mp4").write_text("video", encoding="utf-8")
+    (source / "alice" / "docs").mkdir(parents=True)
+    (source / "bob").mkdir(parents=True)
+    (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    (source / "bob" / "Пример фильма.mp4").write_text("video", encoding="utf-8")
     (source / ".git").mkdir()
     (source / ".git" / "config").write_text("ignored", encoding="utf-8")
 
@@ -110,13 +110,13 @@ def test_incremental_first_run_builds_catalog_and_filename_only_efu(tmp_path: Pa
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "/mnt/nas/users/anastasia/Мой фильм.mp4" in result.stdout.splitlines()
+    assert "/mnt/nas/users/bob/Пример фильма.mp4" in result.stdout.splitlines()
 
     rows = efu_rows(stats.efu_file)
     assert rows[0] == ["Filename"]
     filenames = {row[0] for row in rows[1:]}
-    assert r"\\truenas\users\alexey\docs\report.pdf" in filenames
-    assert r"\\truenas\users\anastasia\Мой фильм.mp4" in filenames
+    assert r"\\server\users\alice\docs\report.pdf" in filenames
+    assert r"\\server\users\bob\Пример фильма.mp4" in filenames
     assert all(len(row) == 1 for row in rows)
 
 
@@ -128,15 +128,15 @@ def test_incremental_reconcile_scans_only_changed_directories(tmp_path: Path) ->
     first = run_incremental_once(config)
     assert first.initialized is True
 
-    (source / "alexey" / "docs" / "new.txt").write_text("new", encoding="utf-8")
+    (source / "alice" / "docs" / "new.txt").write_text("new", encoding="utf-8")
     second = run_incremental_once(config)
 
     assert second.initialized is False
     assert second.changed is True
     assert second.published is True
-    assert second.scanned_directories == ("alexey/docs",)
+    assert second.scanned_directories == ("alice/docs",)
     rows = efu_rows(output / config.efu_name)
-    assert r"\\truenas\users\alexey\docs\new.txt" in {row[0] for row in rows[1:]}
+    assert r"\\server\users\alice\docs\new.txt" in {row[0] for row in rows[1:]}
 
     third = run_incremental_once(config)
     assert third.initialized is False
@@ -152,16 +152,16 @@ def test_incremental_handles_delete_and_directory_rename(tmp_path: Path) -> None
     config = make_config(tmp_path, source, output)
     run_incremental_once(config)
 
-    (source / "alexey" / "docs" / "report.pdf").rename(source / "alexey" / "docs" / "renamed.pdf")
-    (source / "alexey" / "docs").rename(source / "alexey" / "renamed-docs")
+    (source / "alice" / "docs" / "report.pdf").rename(source / "alice" / "docs" / "renamed.pdf")
+    (source / "alice" / "docs").rename(source / "alice" / "renamed-docs")
     stats = run_incremental_once(config)
 
     assert stats.changed is True
     rows = efu_rows(output / config.efu_name)
     names = {row[0] for row in rows[1:]}
-    assert r"\\truenas\users\alexey\renamed-docs\renamed.pdf" in names
-    assert r"\\truenas\users\alexey\docs\report.pdf" not in names
-    assert r"\\truenas\users\alexey\docs" + "\\" not in names
+    assert r"\\server\users\alice\renamed-docs\renamed.pdf" in names
+    assert r"\\server\users\alice\docs\report.pdf" not in names
+    assert r"\\server\users\alice\docs" + "\\" not in names
 
 
 def test_incremental_output_equal_source_root_does_not_republish_loop(tmp_path: Path) -> None:
@@ -185,8 +185,8 @@ def test_incremental_output_equal_source_root_does_not_republish_loop(tmp_path: 
     rows = efu_rows(source / "files.efu")
     assert rows[0] == ["Filename"]
     names = {row[0] for row in rows[1:]}
-    assert r"alexey\docs\report.pdf" in names
-    assert r"anastasia\Мой фильм.mp4" in names
+    assert r"alice\docs\report.pdf" in names
+    assert r"bob\Пример фильма.mp4" in names
     assert not any(name.endswith(".efu") or name.endswith(".db") for name in names)
 
     second = run_incremental_once(config)
@@ -195,13 +195,13 @@ def test_incremental_output_equal_source_root_does_not_republish_loop(tmp_path: 
     assert second.published is False
     assert second.scanned_directories == ("",)
 
-    (source / "alexey" / "docs" / "new.txt").write_text("new", encoding="utf-8")
+    (source / "alice" / "docs" / "new.txt").write_text("new", encoding="utf-8")
     third = run_incremental_once(config)
     assert third.changed is True
     assert third.published is True
     rows = efu_rows(source / "files.efu")
     names = {row[0] for row in rows[1:]}
-    assert r"alexey\docs\new.txt" in names
+    assert r"alice\docs\new.txt" in names
     assert not any("plocate.db" in name or "catalog.sqlite3" in name for name in names)
 
 
@@ -209,13 +209,13 @@ def test_incremental_exclude_paths_and_output_inside_source(tmp_path: Path) -> N
     source = tmp_path / "source"
     output = source / "index"
     create_tree(source)
-    (source / "alexey" / "cache").mkdir()
-    (source / "alexey" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    (source / "alice" / "cache").mkdir()
+    (source / "alice" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
     config = make_config(
         tmp_path,
         source,
         output,
-        exclude_paths=("index", "alexey/cache"),
+        exclude_paths=("index", "alice/cache"),
     )
 
     first = run_incremental_once(config)
@@ -236,7 +236,7 @@ def test_incremental_exclude_paths_and_output_inside_source(tmp_path: Path) -> N
     assert third.initialized is True
     rows = efu_rows(output / changed_config.efu_name)
     names = {row[0] for row in rows[1:]}
-    assert r"\\truenas\users\alexey\cache\hidden.txt" in names
+    assert r"\\server\users\alice\cache\hidden.txt" in names
 
 
 def test_incremental_rebuilds_catalog_when_excludes_change(tmp_path: Path) -> None:
@@ -252,8 +252,8 @@ def test_incremental_rebuilds_catalog_when_excludes_change(tmp_path: Path) -> No
     assert stats.initialized is True
     rows = efu_rows(output / changed_config.efu_name)
     names = {row[0] for row in rows[1:]}
-    assert r"\\truenas\users\alexey\docs\report.pdf" not in names
-    assert r"\\truenas\users\anastasia\Мой фильм.mp4" in names
+    assert r"\\server\users\alice\docs\report.pdf" not in names
+    assert r"\\server\users\bob\Пример фильма.mp4" in names
 
 
 def test_inotify_watcher_reports_namespace_events(tmp_path: Path) -> None:
@@ -294,8 +294,8 @@ def test_incremental_relative_efu_in_subdirectory_uses_parent_prefix(tmp_path: P
     rows = efu_rows(output / config.efu_name)
     assert rows[0] == ["Filename"]
     names = {row[0] for row in rows[1:]}
-    assert r"..\alexey\docs\report.pdf" in names
-    assert r"..\anastasia\Мой фильм.mp4" in names
+    assert r"..\alice\docs\report.pdf" in names
+    assert r"..\bob\Пример фильма.mp4" in names
     assert not any(".nas-index" in name for name in names)
 
     second = run_incremental_once(config)
@@ -311,9 +311,9 @@ def test_incremental_daemon_publishes_live_change(tmp_path: Path) -> None:
     config = make_config(tmp_path, source, output)
     with running_daemon(config):
         assert wait_until(lambda: (output / config.efu_name).exists())
-        (source / "alexey" / "docs" / "live.txt").write_text("live", encoding="utf-8")
+        (source / "alice" / "docs" / "live.txt").write_text("live", encoding="utf-8")
         found = wait_until(
-            lambda: r"\\truenas\users\alexey\docs\live.txt"
+            lambda: r"\\server\users\alice\docs\live.txt"
             in {row[0] for row in efu_rows(output / config.efu_name)[1:]}
         )
         assert found, "live change was not published by daemon"
@@ -326,11 +326,11 @@ def test_incremental_daemon_publishes_new_nested_directory(tmp_path: Path) -> No
     config = make_config(tmp_path, source, output)
     with running_daemon(config):
         assert wait_until(lambda: (output / config.efu_name).exists())
-        new_dir = source / "alexey" / "newdir"
+        new_dir = source / "alice" / "newdir"
         new_dir.mkdir()
         (new_dir / "deep.txt").write_text("deep", encoding="utf-8")
         found = wait_until(
-            lambda: r"\\truenas\users\alexey\newdir\deep.txt"
+            lambda: r"\\server\users\alice\newdir\deep.txt"
             in {row[0] for row in efu_rows(output / config.efu_name)[1:]}
         )
         assert found, "new nested directory was not published by daemon"
@@ -343,14 +343,14 @@ def test_incremental_daemon_reconciles_changes_made_while_stopped(tmp_path: Path
     config = make_config(tmp_path, source, output)
     run_incremental_once(config)
 
-    (source / "alexey" / "docs" / "report.pdf").unlink()
-    (source / "alexey" / "docs" / "while-stopped.txt").write_text("x", encoding="utf-8")
+    (source / "alice" / "docs" / "report.pdf").unlink()
+    (source / "alice" / "docs" / "while-stopped.txt").write_text("x", encoding="utf-8")
     with running_daemon(config):
         def published() -> bool:
             names = {row[0] for row in efu_rows(output / config.efu_name)[1:]}
             return (
-                r"\\truenas\users\alexey\docs\while-stopped.txt" in names
-                and r"\\truenas\users\alexey\docs\report.pdf" not in names
+                r"\\server\users\alice\docs\while-stopped.txt" in names
+                and r"\\server\users\alice\docs\report.pdf" not in names
             )
 
         assert wait_until(published), "changes made while daemon was stopped were not reconciled"
@@ -368,8 +368,8 @@ def test_incremental_supports_relative_efu(tmp_path: Path) -> None:
     rows = efu_rows(stats.efu_file)
     assert rows[0] == ["Filename"]
     filenames = {row[0] for row in rows[1:]}
-    assert r"alexey\docs\report.pdf" in filenames
-    assert r"anastasia\Мой фильм.mp4" in filenames
+    assert r"alice\docs\report.pdf" in filenames
+    assert r"bob\Пример фильма.mp4" in filenames
     assert all(not name.startswith("\\") for name in filenames)
 
 
@@ -379,8 +379,8 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
     create_tree(source)
-    (source / "alexey" / "cache").mkdir()
-    (source / "alexey" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
+    (source / "alice" / "cache").mkdir()
+    (source / "alice" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
     code = main(
         [
             "--source",
@@ -391,7 +391,7 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
             "/mnt/nas/users",
             "--efu-relative",
             "--exclude-path",
-            "alexey/cache",
+            "alice/cache",
             "--incremental",
             "--once",
         ]
@@ -403,5 +403,5 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     rows = efu_rows(output / "files.efu")
     assert rows[0] == ["Filename"]
     names = {row[0] for row in rows[1:]}
-    assert r"alexey\docs\report.pdf" in names
-    assert r"alexey\cache\hidden.txt" not in names
+    assert r"alice\docs\report.pdf" in names
+    assert r"alice\cache\hidden.txt" not in names

@@ -32,7 +32,7 @@ To submit to `truenas/apps`, copy `ix-dev/community/nas-file-indexer/` into a fo
 
 ## Before opening the PR
 
-- Use the project icon `../../assets/icon.png` (512×512 PNG, transparent) as the source asset. Attach it to the PR description and ask reviewers to upload it to the TrueNAS CDN.
+- Use the project icon `../../assets/icon.png` (512×512 PNG, transparent; provenance in `assets/README.md`) as the source asset. Attach it to the PR description and ask reviewers to upload it to the TrueNAS CDN. The `media.sys.truenas.net/apps/nas-file-indexer/icons/icon.png` URL in `app.yaml`/`item.yaml` is a placeholder until reviewers return the real CDN URL.
 - Update `app.yaml` / `item.yaml` `icon` / `icon_url` after reviewers provide the final CDN URLs.
 - Keep README text free of inline code/backticks: TrueNAS metadata validation allows only `a`, `b`, `br`, `em`, `i`, `p`, `strong` in the rendered description.
 - Run the official app checks locally or in CI (metadata generation, schema/render tests, and full `basic-values.yaml` test).
