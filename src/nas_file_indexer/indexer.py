@@ -54,6 +54,14 @@ def output_lock(lock_path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _chmod_or_warn(path: Path, logger: logging.Logger) -> None:
+    """Best-effort chmod for filesystems with restrictive NFSv4 ACL semantics."""
+    try:
+        os.chmod(path, 0o644)
+    except OSError as exc:
+        logger.warning("could not chmod %s to 0644: %s; continuing with inherited mode/ACL", path, exc)
+
+
 def publish_indexes(
     config: Config,
     entries: Iterable[TreeEntry],
@@ -111,12 +119,12 @@ def publish_indexes(
         plocate.build_plocate_db(list_path, db_path, config.plocate_build)
 
         final_db = output_dir / config.plocate_name
-        os.chmod(db_path, 0o644)
+        _chmod_or_warn(db_path, logger)
         os.replace(db_path, final_db)
         final_efu = None
         if efu_path is not None:
             final_efu = output_dir / config.efu_name
-            os.chmod(efu_path, 0o644)
+            _chmod_or_warn(efu_path, logger)
             os.replace(efu_path, final_efu)
 
         return PublishResult(

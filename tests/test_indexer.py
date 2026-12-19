@@ -159,6 +159,29 @@ def test_run_once_with_output_inside_source_when_excluded(tmp_path: Path) -> Non
     assert all("index" not in name.split("\\") for name in names)
 
 
+def test_run_once_succeeds_when_chmod_is_not_permitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    (source / "one.txt").write_text("1", encoding="utf-8")
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/data",
+    )
+
+    def deny_chmod(path, mode):
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr("nas_file_indexer.indexer.os.chmod", deny_chmod)
+    stats = run_once(config)
+
+    assert stats.plocate_db.exists()
+    assert stats.efu_file is not None and stats.efu_file.exists()
+
+
 def test_run_once_without_efu(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"
