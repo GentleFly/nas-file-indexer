@@ -119,7 +119,7 @@ class Catalog:
         try:
             yield
             self.conn.commit()
-        except Exception:
+        except BaseException:
             self.conn.rollback()
             raise
 

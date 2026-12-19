@@ -79,6 +79,49 @@ def _chmod_or_warn(path: Path, logger: logging.Logger) -> None:
         logger.warning("could not chmod %s to 0644: %s; continuing with inherited mode/ACL", path, exc)
 
 
+TEMP_PREFIX = ".nas-file-indexer-"
+
+
+def cleanup_stale_temp_dirs(output_dir: Path, logger: logging.Logger) -> None:
+    """Remove temporary publication directories left behind by killed runs."""
+    if not output_dir.is_dir():
+        return
+    try:
+        entries = list(os.scandir(output_dir))
+    except OSError as exc:
+        logger.warning("could not list %s to clean stale temporary directories: %s", output_dir, exc)
+        return
+    for entry in entries:
+        if not entry.name.startswith(TEMP_PREFIX):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+                logger.info("removed stale temporary output directory %s", entry.path)
+        except OSError as exc:
+            logger.warning("could not inspect stale output entry %s: %s", entry.path, exc)
+
+
+def _fsync_file_or_warn(path: Path, logger: logging.Logger) -> None:
+    try:
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        logger.warning("could not fsync %s: %s", path, exc)
+
+
+def _fsync_directory_or_warn(path: Path, logger: logging.Logger) -> None:
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        fd = os.open(path, flags)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        logger.warning("could not fsync output directory %s: %s", path, exc)
+
+
 def publish_indexes(
     config: Config,
     entries: Iterable[TreeEntry | SourcedEntry],
@@ -105,17 +148,16 @@ def publish_indexes(
         directories = 0
         files = 0
 
-        efu_stream = None
-        efu_csv = None
-        if efu_path is not None:
-            efu_stream = efu_path.open("w", encoding="utf-8", newline="")
-            efu_csv = csv.writer(efu_stream, lineterminator="\n")
-            if efu_filename_only:
-                efu_csv.writerow(("Filename",))
-            else:
-                efu_csv.writerow(efu.EFU_HEADER)
-
         try:
+            efu_stream = None
+            efu_csv = None
+            if efu_path is not None:
+                efu_stream = efu_path.open("w", encoding="utf-8", newline="")
+                efu_csv = csv.writer(efu_stream, lineterminator="\n")
+                if efu_filename_only:
+                    efu_csv.writerow(("Filename",))
+                else:
+                    efu_csv.writerow(efu.EFU_HEADER)
             with list_path.open("w", encoding="utf-8", newline="\n") as list_stream:
                 for item in entries:
                     if isinstance(item, SourcedEntry):
@@ -145,7 +187,9 @@ def publish_indexes(
             if efu_stream is not None:
                 efu_stream.close()
 
+        _fsync_file_or_warn(list_path, logger)
         plocate.build_plocate_db(list_path, db_path, config.plocate_build)
+        _fsync_file_or_warn(db_path, logger)
 
         final_db = output_dir / config.plocate_name
         _chmod_or_warn(db_path, logger)
@@ -153,8 +197,10 @@ def publish_indexes(
         final_efu = None
         if efu_path is not None:
             final_efu = output_dir / config.efu_name
+            _fsync_file_or_warn(efu_path, logger)
             _chmod_or_warn(efu_path, logger)
             os.replace(efu_path, final_efu)
+        _fsync_directory_or_warn(output_dir, logger)
 
         return PublishResult(
             entries=entry_count,
@@ -178,6 +224,7 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
     lock_path = output_dir / ".nas-file-indexer.lock"
 
     with output_lock(lock_path):
+        cleanup_stale_temp_dirs(output_dir, log)
         warnings = 0
 
         def on_error(exc: OSError) -> None:

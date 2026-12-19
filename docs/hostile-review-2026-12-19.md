@@ -16,12 +16,12 @@ Working branch: `fix/adversarial-review`.
 
 ## Step 2 — Publication durability and recovery
 
-- [ ] Persist a pending-publish marker in the catalog so failed/crashed publication is retried instead of leaving stale outputs.
-- [ ] Make startup publish retryable and catch failures instead of killing the daemon.
-- [ ] Clean stale temporary output directories; `fsync` outputs/directory around replacement; ensure lock fd is `O_CLOEXEC`.
-- [ ] Verify `plocate-build` produced a non-empty database; handle disabled/renamed EFU without stale artifacts.
-- [ ] Publish generation/config fingerprint includes output-affecting settings, so toggling `efu_enabled`/names republishes.
-- [ ] Add failure-injection tests for failed DB/EFU replace, failed `plocate-build`, and restart after interrupted publish.
+- [x] Persist a pending-publish marker in the catalog so failed/crashed publication is retried instead of leaving stale outputs.
+- [x] Make startup publish retryable and catch failures instead of killing the daemon.
+- [x] Clean stale temporary output directories; `fsync` outputs/directory around replacement; ensure lock fd is `O_CLOEXEC`.
+- [x] Verify `plocate-build` produced a non-empty database; handle disabled/renamed EFU without stale artifacts.
+- [x] Publish generation/config fingerprint includes output-affecting settings, so toggling `efu_enabled`/names republishes.
+- [x] Add failure-injection tests for failed DB/EFU replace, failed `plocate-build`, and restart after interrupted publish.
 
 ## Step 3 — Filenames, timestamps, and configuration validation
 

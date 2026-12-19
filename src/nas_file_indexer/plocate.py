@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Iterable, TextIO
@@ -45,4 +47,14 @@ def build_plocate_db(
         details = (result.stderr or result.stdout or "").strip()
         raise PlocateBuildError(
             f"plocate-build exited with status {result.returncode}: {details}"
+        )
+    try:
+        db_stat = os.stat(db_path)
+    except OSError as exc:
+        raise PlocateBuildError(
+            f"plocate-build exited successfully but did not produce {db_path}: {exc}"
+        ) from exc
+    if not stat.S_ISREG(db_stat.st_mode) or db_stat.st_size <= 0:
+        raise PlocateBuildError(
+            f"plocate-build produced an invalid database at {db_path}"
         )

@@ -14,7 +14,13 @@ from pathlib import Path
 
 from .catalog import Catalog, CatalogEntry
 from .config import Config, Source, is_path_excluded, is_safe_relative_path
-from .indexer import PublishResult, SourcedEntry, output_lock, publish_indexes
+from .indexer import (
+    PublishResult,
+    SourcedEntry,
+    cleanup_stale_temp_dirs,
+    output_lock,
+    publish_indexes,
+)
 from .scanner import TreeEntry, scan_tree
 from .watcher import (
     IN_DELETE_SELF,
@@ -79,10 +85,6 @@ def _source_specs(config: Config) -> list[dict[str, object]]:
             {
                 "key": key,
                 "source_dir": str(source.source_dir.resolve()),
-                "plocate_prefix": source.plocate_prefix,
-                "efu_prefix": source.efu_prefix,
-                "efu_relative": source.efu_relative,
-                "efu_relative_prefix": source.efu_relative_prefix,
                 "excludes": list(config.effective_excludes(source)),
                 "exclude_paths": list(config.effective_exclude_paths(source)),
             }
@@ -92,6 +94,25 @@ def _source_specs(config: Config) -> list[dict[str, object]]:
 
 def _expected_sources_json(config: Config) -> str:
     return json.dumps(_source_specs(config), sort_keys=True, ensure_ascii=False)
+
+
+def _publish_config(config: Config) -> str:
+    data = {
+        "plocate_name": config.plocate_name,
+        "efu_name": config.efu_name,
+        "efu_enabled": config.efu_enabled,
+        "sources": [
+            {
+                "key": key,
+                "plocate_prefix": source.plocate_prefix,
+                "efu_prefix": source.efu_prefix,
+                "efu_relative": source.efu_relative,
+                "efu_relative_prefix": source.efu_relative_prefix,
+            }
+            for key, source in config.iter_sources()
+        ],
+    }
+    return json.dumps(data, sort_keys=True, ensure_ascii=False)
 
 
 def _resolve_source(
@@ -142,6 +163,47 @@ def publish_from_catalog(
     )
 
 
+def _cleanup_stale_efu(catalog: Catalog, config: Config, logger: logging.Logger) -> None:
+    raw = catalog.get_meta("published_config")
+    if not raw:
+        return
+    try:
+        old = json.loads(raw)
+    except (TypeError, ValueError):
+        return
+    if not isinstance(old, dict) or not old.get("efu_enabled"):
+        return
+    old_name = old.get("efu_name")
+    if not isinstance(old_name, str):
+        return
+    if config.efu_enabled and old_name == config.efu_name:
+        return
+    if not old_name or old_name in {".", ".."} or "/" in old_name or "\\" in old_name:
+        logger.warning("ignoring unsafe previous EFU name in catalog metadata: %r", old_name)
+        return
+    stale = config.output_dir / old_name
+    try:
+        stale.unlink()
+        logger.info("removed stale EFU output %s", stale)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not remove stale EFU output %s: %s", stale, exc)
+
+
+def publish_and_mark(
+    catalog: Catalog,
+    config: Config,
+    logger: logging.Logger,
+) -> PublishResult:
+    result = publish_from_catalog(catalog, config, logger)
+    _cleanup_stale_efu(catalog, config, logger)
+    with catalog.transaction():
+        catalog.set_meta("pending_publish", "0")
+        catalog.set_meta("published_config", _publish_config(config))
+    return result
+
+
 def full_scan_catalog(
     catalog: Catalog,
     config: Config,
@@ -183,6 +245,7 @@ def full_scan_catalog(
                 )
 
     catalog.set_meta("sources", _expected_sources_json(config))
+    catalog.set_meta("pending_publish", "1")
     catalog.set_meta("schema_version", SCHEMA_VERSION)
     return warnings[0]
 
@@ -213,7 +276,13 @@ def ensure_catalog(
             logger.warning("catalog initialized with %d warnings", warnings)
         return True, True
 
-    return False, reconcile_tree(catalog, config, logger, scanned=scanned)
+    changed = reconcile_tree(catalog, config, logger, scanned=scanned)
+    pending = catalog.get_meta("pending_publish") == "1"
+    config_changed = catalog.get_meta("published_config") != _publish_config(config)
+    if config_changed:
+        with catalog.transaction():
+            catalog.set_meta("pending_publish", "1")
+    return False, changed or pending or config_changed
 
 
 def reconcile_tree(
@@ -236,6 +305,8 @@ def reconcile_tree(
                 _watcher_for(watcher, key),
                 scanned,
             )
+        if changed:
+            catalog.set_meta("pending_publish", "1")
         return changed
 
 
@@ -445,7 +516,7 @@ def refresh_dir(
     """Refresh one directory after a namespace event."""
     key, resolved_source = _resolve_source(config, source, source_key)
     with catalog.transaction():
-        return _refresh_dir(
+        changed = _refresh_dir(
             catalog,
             config,
             key,
@@ -455,6 +526,9 @@ def refresh_dir(
             watcher,
             scanned,
         )
+        if changed:
+            catalog.set_meta("pending_publish", "1")
+        return changed
 
 
 def _refresh_dir(
@@ -609,6 +683,8 @@ def _process_source_events(
                 watcher,
                 scanned,
             )
+            if changed:
+                catalog.set_meta("pending_publish", "1")
     else:
         for parent in sorted(dirty_parents):
             changed |= refresh_dir(
@@ -624,10 +700,18 @@ def _process_source_events(
     return changed, need_reconcile
 
 
-def _outputs_missing(config: Config) -> bool:
-    if not (config.output_dir / config.plocate_name).exists():
+def _output_file_invalid(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
         return True
-    if config.efu_enabled and not (config.output_dir / config.efu_name).exists():
+    return not stat.S_ISREG(st.st_mode) or st.st_size <= 0
+
+
+def _outputs_missing(config: Config) -> bool:
+    if _output_file_invalid(config.output_dir / config.plocate_name):
+        return True
+    if config.efu_enabled and _output_file_invalid(config.output_dir / config.efu_name):
         return True
     return False
 
@@ -643,6 +727,7 @@ def run_incremental_once(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with output_lock(output_dir / ".nas-file-indexer.lock"):
+        cleanup_stale_temp_dirs(output_dir, log)
         catalog = Catalog(output_dir / config.catalog_name)
         try:
             scanned: list[str] = []
@@ -651,7 +736,7 @@ def run_incremental_once(
             plocate_db: Path | None = None
             efu_file: Path | None = None
             if initialized or changed or _outputs_missing(config):
-                result = publish_from_catalog(catalog, config, log)
+                result = publish_and_mark(catalog, config, log)
                 published = True
                 plocate_db = result.plocate_db
                 efu_file = result.efu_file
@@ -754,22 +839,27 @@ def run_incremental_daemon(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with output_lock(output_dir / ".nas-file-indexer.lock"):
+        cleanup_stale_temp_dirs(output_dir, log)
         catalog = Catalog(output_dir / config.catalog_name)
         watchers: dict[str, InotifyWatcher] = {}
         try:
             initialized, changed = ensure_catalog(catalog, config, log)
             dirty = initialized or changed or _outputs_missing(config)
             if dirty:
-                result = publish_from_catalog(catalog, config, log)
-                log.info(
-                    "published indexes: entries=%d (dirs=%d files=%d) db=%s%s",
-                    result.entries,
-                    result.directories,
-                    result.files,
-                    result.plocate_db,
-                    f" efu={result.efu_file}" if result.efu_file else "",
-                )
-                dirty = False
+                try:
+                    result = publish_and_mark(catalog, config, log)
+                except Exception:
+                    log.exception("initial publishing failed; will retry")
+                else:
+                    log.info(
+                        "published indexes: entries=%d (dirs=%d files=%d) db=%s%s",
+                        result.entries,
+                        result.directories,
+                        result.files,
+                        result.plocate_db,
+                        f" efu={result.efu_file}" if result.efu_file else "",
+                    )
+                    dirty = False
 
             watchers = _start_watchers(catalog, config, log)
             if watchers:
@@ -873,7 +963,7 @@ def run_incremental_daemon(
 
                 if dirty and publish_at is not None and time.monotonic() >= publish_at:
                     try:
-                        result = publish_from_catalog(catalog, config, log)
+                        result = publish_and_mark(catalog, config, log)
                     except Exception:
                         log.exception("publishing indexes failed; will retry")
                         publish_at = time.monotonic() + config.publish_delay_seconds
@@ -891,7 +981,7 @@ def run_incremental_daemon(
 
             if dirty:
                 try:
-                    result = publish_from_catalog(catalog, config, log)
+                    result = publish_and_mark(catalog, config, log)
                     log.info(
                         "published indexes on shutdown: entries=%d db=%s",
                         result.entries,
