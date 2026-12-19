@@ -45,11 +45,11 @@ Working branch: `fix/adversarial-review`.
 
 ## Step 5 — TrueNAS Apps packaging
 
-- [ ] Provide a usable default/gated `efu_prefix` and validate inputs in the template (duration, exclude paths, relative prefix, source names, newlines).
-- [ ] Replace Jinja `tojson` TOML escaping with a Unicode-scalar-safe encoder (non-BMP/emoji).
-- [ ] Detect/forbid host-path output nested inside a source host path.
-- [ ] Harden healthcheck, guard legacy env vars in `additional_envs`, improve test values and metadata/icon placeholder handling.
-- [ ] Strengthen `scripts/check-truenas-app.sh` (official validator, full tree diff, dependency checks, injection-safe args, pinning/clean checkout).
+- [x] Provide a usable default/gated `efu_prefix` and validate inputs in the template (duration, exclude paths, relative prefix, source names, newlines).
+- [x] Replace Jinja `tojson` TOML escaping with a Unicode-scalar-safe encoder (non-BMP/emoji).
+- [x] Detect/forbid host-path output nested inside a source host path.
+- [x] Harden healthcheck, guard legacy env vars in `additional_envs`, improve test values and metadata/icon placeholder handling.
+- [x] Strengthen `scripts/check-truenas-app.sh` (official validator, full tree diff, dependency checks, injection-safe args, pinning/clean checkout).
 
 ## Step 6 — CI, supply chain, licensing, documentation, repo hygiene
 

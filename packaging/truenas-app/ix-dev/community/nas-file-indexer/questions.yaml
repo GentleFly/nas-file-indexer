@@ -91,7 +91,7 @@ questions:
                 schema:
                   type: string
                   required: true
-                  valid_chars: "^[a-zA-Z0-9_-]+$"
+                  valid_chars: '^[A-Za-z0-9_-]+\Z'
                   valid_chars_error: "Source name can only contain letters, numbers, underscores and dashes."
               - variable: host_path
                 label: Host Path
@@ -120,7 +120,7 @@ questions:
                   (for example \\server\share). Ignored when Relative EFU Paths is enabled.
                 schema:
                   type: string
-                  default: ""
+                  default: '\\server\share'
                   show_if: [["efu_relative", "=", false]]
               - variable: efu_relative_prefix
                 label: EFU Relative Prefix
@@ -133,16 +133,28 @@ questions:
                   show_if: [["efu_relative", "=", true]]
               - variable: excludes
                 label: Excludes
-                description: Comma-separated filename patterns to skip (for example .git,.hg,.svn). Leave empty to disable.
+                description: Filename patterns to skip (for example .git, .hg, .svn). Leave empty to disable.
                 schema:
-                  type: string
-                  default: ".git,.hg,.svn"
+                  type: list
+                  default: [".git", ".hg", ".svn"]
+                  items:
+                    - variable: pattern
+                      label: Exclude Pattern
+                      schema:
+                        type: string
+                        required: true
               - variable: exclude_paths
                 label: Exclude Paths
-                description: Comma-separated relative paths/subtrees under this source to skip (for example cache,tmp).
+                description: Relative paths/subtrees under this source to skip (for example cache, tmp).
                 schema:
-                  type: string
-                  default: ""
+                  type: list
+                  default: []
+                  items:
+                    - variable: path
+                      label: Exclude Path
+                      schema:
+                        type: string
+                        required: true
 
   - variable: run_as
     label: ""
