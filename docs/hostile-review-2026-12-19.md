@@ -60,5 +60,5 @@ Working branch: `fix/adversarial-review`.
 - [x] Replace personal names/usernames/hostnames in public examples and tests with generic fixtures; fix author spelling consistency.
 - [x] Correct README claims (per-file atomicity, limitations) and document icon provenance/CDN placeholder.
 - [x] Run full test suite and packaging check after each step; commit each step separately.
-- [~] Rewrite git history to remove the historical personal email/name — requires an explicit decision and force-push; not done here.
+- [x] Historical personal name/email in git commits: owner decision 2026-12-19 — keep public history as-is; no rewrite/force-push.
 - [ ] After merging this branch and publishing a new image tag, update `packaging/truenas-app/.../ix_values.yaml` digest (the draft currently pins the already-published 0.7.0 image, which predates these fixes).
