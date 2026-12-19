@@ -84,6 +84,30 @@ def test_run_once_with_relative_efu(tmp_path: Path) -> None:
     assert r"alexey\docs" + "\\" in filenames
 
 
+def test_run_once_with_relative_efu_prefix(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    (source / "alexey" / "docs").mkdir(parents=True)
+    (source / "alexey" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+
+    config = Config(
+        source_dir=source,
+        output_dir=output,
+        plocate_prefix="/mnt/nas/users",
+        efu_prefix="",
+        efu_relative=True,
+        efu_relative_prefix="..",
+    )
+    stats = run_once(config)
+
+    assert stats.efu_file is not None
+    with stats.efu_file.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    filenames = {row[0] for row in rows[1:]}
+    assert r"..\alexey\docs\report.pdf" in filenames
+    assert r"..\alexey\docs" + "\\" in filenames
+
+
 def test_run_once_with_output_equal_source_excludes_its_artifacts(tmp_path: Path) -> None:
     source = tmp_path / "users"
     (source / "docs").mkdir(parents=True)

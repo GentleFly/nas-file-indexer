@@ -71,6 +71,7 @@ class Config:
     efu_enabled: bool = True
     efu_prefix: str = DEFAULT_EFU_PREFIX
     efu_relative: bool = False
+    efu_relative_prefix: str = ""
     excludes: tuple[str, ...] = field(default_factory=lambda: DEFAULT_EXCLUDES)
     exclude_paths: tuple[str, ...] = ()
     interval_seconds: float = 24 * 3600
@@ -103,6 +104,14 @@ class Config:
             raise ConfigError("PLOCATE_PREFIX must not be empty")
         if self.efu_enabled and not self.efu_relative and not self.efu_prefix.strip():
             raise ConfigError("EFU_PREFIX must not be empty when EFU output is enabled and EFU_RELATIVE is false")
+        relative_prefix = self.efu_relative_prefix.strip()
+        if relative_prefix:
+            if not self.efu_relative:
+                raise ConfigError("EFU_RELATIVE_PREFIX requires EFU_RELATIVE=true")
+            if relative_prefix.startswith(("/", "\\")) or ":" in relative_prefix:
+                raise ConfigError(
+                    f"EFU_RELATIVE_PREFIX must be a relative Windows path, got {self.efu_relative_prefix!r}"
+                )
         if self.interval_seconds <= 0:
             raise ConfigError("interval must be greater than zero")
         if self.publish_delay_seconds <= 0:

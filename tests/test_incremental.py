@@ -274,6 +274,36 @@ def test_inotify_watcher_reports_namespace_events(tmp_path: Path) -> None:
     assert any(mask & IN_CREATE and mask & IN_ISDIR and name == "new-dir" for mask, name in masks_and_names)
 
 
+def test_incremental_relative_efu_in_subdirectory_uses_parent_prefix(tmp_path: Path) -> None:
+    source = tmp_path / "users"
+    output = source / ".nas-index"
+    create_tree(source)
+    config = make_config(
+        tmp_path,
+        source,
+        output,
+        exclude_paths=(".nas-index",),
+        efu_prefix="",
+        efu_relative=True,
+        efu_relative_prefix="..",
+    )
+
+    first = run_incremental_once(config)
+    assert first.initialized is True
+    assert first.published is True
+    rows = efu_rows(output / config.efu_name)
+    assert rows[0] == ["Filename"]
+    names = {row[0] for row in rows[1:]}
+    assert r"..\alexey\docs\report.pdf" in names
+    assert r"..\anastasia\Мой фильм.mp4" in names
+    assert not any(".nas-index" in name for name in names)
+
+    second = run_incremental_once(config)
+    assert second.initialized is False
+    assert second.changed is False
+    assert second.published is False
+
+
 def test_incremental_daemon_publishes_live_change(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = tmp_path / "output"

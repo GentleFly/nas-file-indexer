@@ -73,7 +73,10 @@ def publish_indexes(
         entry_count = 0
         directories = 0
         files = 0
-        efu_prefix = "" if config.efu_relative else config.efu_prefix
+        if config.efu_relative:
+            efu_prefix = config.efu_relative_prefix.strip().replace("/", "\\")
+        else:
+            efu_prefix = config.efu_prefix
 
         efu_stream = None
         efu_csv = None

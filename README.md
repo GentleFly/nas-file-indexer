@@ -94,6 +94,7 @@ Everything can be configured with CLI flags or environment variables; CLI flags 
 | `--efu` / `--no-efu` | `EFU_ENABLED` | `true` | Enable/disable EFU output |
 | `--efu-prefix` | `EFU_PREFIX` | `\\server\share` | Windows/UNC prefix written into EFU paths |
 | `--efu-relative` / `--no-efu-relative` | `EFU_RELATIVE` | `false` | Write EFU paths relative to the EFU file location; ignores `EFU_PREFIX` |
+| `--efu-relative-prefix` | `EFU_RELATIVE_PREFIX` | empty | Optional relative prefix from EFU location to shared root, e.g. `..` when EFU is in a subdirectory |
 | `--exclude` | `EXCLUDES` | `.git,.hg,.svn` | Comma-separated fnmatch patterns matched against basenames |
 | `--exclude-path` | `EXCLUDE_PATHS` | empty | Comma-separated relative paths/subtrees under `SOURCE_DIR` to skip |
 | `--once` | — | off | Run one index pass and exit |
@@ -202,6 +203,16 @@ EFU entry:    alexey\docs\report.pdf
 ```
 
 Everything resolves such entries relative to where the EFU file is opened. Place `files.efu` in the root of the shared tree (for example on a mapped drive `U:\files.efu` or `\\server\share\files.efu`). If the EFU file is copied elsewhere, relative paths resolve to that copy's location and will not point at the original files. `EFU_PREFIX` is ignored in this mode. This option does not affect plocate paths.
+
+If `files.efu` lives in a subdirectory of the shared tree (for example `.nas-index/files.efu`), set `EFU_RELATIVE_PREFIX=..` to prefix entries with `..`:
+
+```yaml
+environment:
+  EFU_RELATIVE: "true"
+  EFU_RELATIVE_PREFIX: ".."
+```
+
+Entries become `..\alexey\docs\report.pdf`, which EFU resolves relative to the EFU location back to the shared root. The prefix must be a relative Windows path; absolute/UNC prefixes are rejected. `EFU_RELATIVE_PREFIX` is only valid with `EFU_RELATIVE=true`.
 
 ## Using the outputs
 

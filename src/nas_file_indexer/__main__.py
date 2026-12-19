@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="write paths with EFU_PREFIX (default)",
     )
     parser.set_defaults(efu_relative=_env_bool("EFU_RELATIVE", False))
+    parser.add_argument(
+        "--efu-relative-prefix",
+        default=os.environ.get("EFU_RELATIVE_PREFIX", ""),
+        help="optional relative prefix from files.efu to shared root, e.g. .. (env EFU_RELATIVE_PREFIX)",
+    )
     efu_group = parser.add_mutually_exclusive_group()
     efu_group.add_argument("--efu", dest="efu_enabled", action="store_true", help="generate EFU output")
     efu_group.add_argument("--no-efu", dest="efu_enabled", action="store_false", help="do not generate EFU output")
@@ -122,6 +127,7 @@ def _make_config(args: argparse.Namespace) -> Config:
         efu_enabled=args.efu_enabled,
         efu_prefix=args.efu_prefix,
         efu_relative=args.efu_relative,
+        efu_relative_prefix=args.efu_relative_prefix,
         excludes=excludes,
         exclude_paths=exclude_paths,
         interval_seconds=parse_duration(args.interval),

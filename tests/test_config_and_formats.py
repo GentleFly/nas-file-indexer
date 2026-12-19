@@ -85,6 +85,32 @@ def test_config_allows_relative_efu_without_prefix(tmp_path) -> None:
     config.validate()
 
 
+def test_config_relative_efu_prefix_validation(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    base = dict(
+        source_dir=source,
+        output_dir=tmp_path / "index",
+        plocate_prefix="/mnt/nas/data",
+        efu_prefix="",
+        efu_relative=True,
+    )
+    Config(**base, efu_relative_prefix="..").validate()
+    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
+        Config(**base, efu_relative_prefix="/absolute").validate()
+    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
+        Config(**base, efu_relative_prefix=r"\\server\share").validate()
+    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
+        Config(
+            **{
+                **base,
+                "efu_relative": False,
+                "efu_prefix": r"\\server\share",
+            },
+            efu_relative_prefix="..",
+        ).validate()
+
+
 def test_normalize_exclude_paths_and_matching() -> None:
     assert normalize_exclude_paths(["index/", "alexey/cache", "", "alexey/cache"]) == (
         "index",

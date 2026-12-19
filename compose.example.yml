@@ -13,6 +13,7 @@ services:
       EFU_ENABLED: "true"
       EFU_PREFIX: '\\server\share'
       # EFU_RELATIVE: "true"  # relative to files.efu location; ignores EFU_PREFIX
+      # EFU_RELATIVE_PREFIX: ".."  # use when files.efu is in a subdirectory
       INCREMENTAL: "true"
       CATALOG_NAME: catalog.sqlite3
       PUBLISH_DELAY: 5s
