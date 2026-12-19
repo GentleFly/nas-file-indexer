@@ -343,6 +343,8 @@ Build the image locally:
 docker build -t nas-file-indexer .
 ```
 
+A draft TrueNAS Apps catalog package (`community` train) is available in [`packaging/truenas-app/`](packaging/truenas-app/).
+
 ## Limitations
 
 - Filename metadata only; file contents are not indexed.
