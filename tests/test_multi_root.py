@@ -17,7 +17,6 @@ from nas_file_indexer.config import (
     ConfigError,
     Source,
     load_config_file,
-    parse_root_specs,
 )
 from nas_file_indexer.incremental import run_incremental_daemon, run_incremental_once
 from nas_file_indexer.indexer import run_once
@@ -72,11 +71,8 @@ def make_multi_config(
         ),
     )
     values = dict(
-        source_dir=first,
         output_dir=tmp_path / "output",
-        plocate_prefix="/mnt/nas/first",
         efu_enabled=True,
-        efu_prefix=r"\\server\first",
         incremental=True,
         interval_seconds=3600,
         publish_delay_seconds=0.05,
@@ -354,130 +350,23 @@ efu_prefix = '\\\\server\\second'
     assert r"\\server\second\media\film.mp4" in names
 
 
-def test_config_file_rejects_mixed_legacy_options_and_env(
+def test_cli_requires_toml_config_and_rejects_legacy_flags(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    config_path = write_toml(
-        tmp_path,
-        f"""
-output_dir = "{tmp_path / 'out'}"
-[[sources]]
-source = "{source}"
-""",
-    )
+    monkeypatch.delenv("CONFIG_FILE", raising=False)
+    with pytest.raises(ConfigError, match="configuration file is required"):
+        _make_config(build_parser().parse_args([]))
+    with pytest.raises(ConfigError, match="--config"):
+        _make_config(build_parser().parse_args(["--config", ""]))
+    monkeypatch.setenv("CONFIG_FILE", "   ")
+    with pytest.raises(ConfigError, match="CONFIG_FILE"):
+        _make_config(build_parser().parse_args([]))
+    monkeypatch.delenv("CONFIG_FILE")
 
-    args = build_parser().parse_args(["--config", str(config_path), "--source", str(source)])
-    with pytest.raises(ConfigError, match="cannot combine config file.*--source"):
-        _make_config(args)
-
-    args = build_parser().parse_args(["--config", str(config_path), "--root", f"source={source}"])
-    with pytest.raises(ConfigError, match="cannot combine a config file with --root"):
-        _make_config(args)
-
-    monkeypatch.setenv("SOURCE_DIR", str(source))
-    args = build_parser().parse_args(["--config", str(config_path)])
-    with pytest.raises(ConfigError, match="cannot combine config file.*SOURCE_DIR"):
-        _make_config(args)
-
-    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out"))
-    code = main(["--config", str(config_path), "--once"])
-    assert code == 2
-
-
-def test_parse_root_specs_supports_values_and_lists(tmp_path: Path) -> None:
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-
-    sources = parse_root_specs(
-        [
-            (
-                f"name=first,source={first},plocate_prefix=/mnt/nas/first,"
-                r"efu_prefix=\\server\first,excludes=.git;*.tmp,exclude_paths=cache;tmp"
-            ),
-            (
-                f"source={second},efu_relative=true,efu_relative_prefix=..,"
-                "excludes=,exclude_paths=ignored/deep"
-            ),
-        ]
-    )
-
-    assert len(sources) == 2
-    assert sources[0].name == "first"
-    assert sources[0].plocate_prefix == "/mnt/nas/first"
-    assert sources[0].efu_prefix == r"\\server\first"
-    assert sources[0].excludes == (".git", "*.tmp")
-    assert sources[0].exclude_paths == ("cache", "tmp")
-    assert sources[1].name == ""
-    assert sources[1].plocate_prefix == str(second)
-    assert sources[1].efu_relative is True
-    assert sources[1].efu_relative_prefix == ".."
-    assert sources[1].excludes == ()
-    assert sources[1].exclude_paths == ("ignored/deep",)
-
-
-def test_parse_root_specs_rejects_invalid_syntax() -> None:
-    with pytest.raises(ConfigError, match="requires source"):
-        parse_root_specs(["plocate_prefix=/mnt/nas/data"])
-    with pytest.raises(ConfigError, match="unknown key"):
-        parse_root_specs(["source=/tmp/data,unknown=1"])
-    with pytest.raises(ConfigError, match="repeats key"):
-        parse_root_specs(["source=/tmp/data,source=/tmp/other"])
-    with pytest.raises(ConfigError, match="true or false"):
-        parse_root_specs(["source=/tmp/data,efu_relative=maybe"])
-
-
-@requires_plocate
-def test_cli_root_options_and_mixed_legacy_rejection(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    make_tree(first, {"docs/report.pdf": "pdf", "ignored/skip.txt": "skip"})
-    make_tree(second, {"docs/report.pdf": "other", "cache/keep.txt": "keep"})
-    output = tmp_path / "output"
-
-    code = main(
-        [
-            "--output",
-            str(output),
-            "--root",
-            (
-                f"name=first,source={first},plocate_prefix=/mnt/nas/first,"
-                r"efu_prefix=\\server\first,exclude_paths=ignored"
-            ),
-            "--root",
-            (
-                f"name=second,source={second},plocate_prefix=/mnt/nas/second,"
-                r"efu_prefix=\\server\second,excludes=cache"
-            ),
-            "--once",
-        ]
-    )
-
-    assert code == 0
-    rows = efu_rows(output / "files.efu")
-    names = {row[0] for row in rows[1:]}
-    assert r"\\server\first\docs\report.pdf" in names
-    assert r"\\server\second\docs\report.pdf" in names
-    assert r"\\server\first\ignored\skip.txt" not in names
-    assert r"\\server\second\cache\keep.txt" not in names
-
-    args = build_parser().parse_args(
-        ["--root", f"source={first}", "--source", str(second)]
-    )
-    with pytest.raises(ConfigError, match="cannot combine --root.*--source"):
-        _make_config(args)
-
-    monkeypatch.setenv("SOURCE_DIR", str(second))
-    args = build_parser().parse_args(["--root", f"source={first}"])
-    with pytest.raises(ConfigError, match="cannot combine --root.*SOURCE_DIR"):
-        _make_config(args)
+    for flag in ("--source", "--output", "--root", "--incremental", "--plocate-prefix"):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args([flag, "value"])
 
 
 @requires_plocate

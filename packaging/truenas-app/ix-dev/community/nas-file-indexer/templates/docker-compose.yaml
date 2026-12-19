@@ -59,22 +59,7 @@
 
 {% set reserved_envs = [
   "CONFIG_FILE",
-  "SOURCE_DIR",
-  "OUTPUT_DIR",
-  "PLOCATE_PREFIX",
-  "EFU_PREFIX",
-  "EFU_RELATIVE",
-  "EFU_RELATIVE_PREFIX",
-  "EFU_ENABLED",
-  "EXCLUDES",
-  "EXCLUDE_PATHS",
-  "INCREMENTAL",
-  "CATALOG_NAME",
-  "PUBLISH_DELAY",
-  "INTERVAL",
-  "PLOCATE_NAME",
-  "EFU_NAME",
-  "PLOCATE_BUILD",
+  "PYTHONUNBUFFERED",
 ] %}
 {% for env in values.indexer.additional_envs %}
   {% if env.name in reserved_envs %}

@@ -10,6 +10,7 @@ from nas_file_indexer.__main__ import _make_config, build_parser
 from nas_file_indexer.config import (
     Config,
     ConfigError,
+    Source,
     load_config_file,
     normalize_exclude_paths,
     parse_duration,
@@ -33,7 +34,7 @@ def test_parse_duration_rejects_overflow() -> None:
 def test_config_rejects_bad_names_prefixes_and_empty_build(tmp_path) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    base = dict(source_dir=source, output_dir=tmp_path / "out", plocate_prefix="/mnt/nas/data")
+    base_source = dict(source_dir=source, plocate_prefix="/mnt/nas/data")
     for field, value in (
         ("plocate_name", "   "),
         ("efu_name", " files.efu"),
@@ -42,10 +43,19 @@ def test_config_rejects_bad_names_prefixes_and_empty_build(tmp_path) -> None:
         ("plocate_prefix", " /mnt/nas/data"),
         ("efu_prefix", "\\server\\share\n"),
     ):
-        values = dict(base)
-        values[field] = value
+        if field in {"plocate_prefix", "efu_prefix"}:
+            config = Config(
+                output_dir=tmp_path / "out",
+                sources=(Source(**{**base_source, field: value}),),
+            )
+        else:
+            config = Config(
+                output_dir=tmp_path / "out",
+                sources=(Source(**base_source),),
+                **{field: value},
+            )
         with pytest.raises(ConfigError):
-            Config(**values).validate()
+            config.validate()
 
 
 def test_toml_invalid_utf8_and_empty_paths_are_config_errors(tmp_path) -> None:
@@ -70,29 +80,21 @@ def test_toml_invalid_utf8_and_empty_paths_are_config_errors(tmp_path) -> None:
         load_config_file(spaced_source)
 
 
-def test_cli_rejects_empty_config_and_path_values(tmp_path, monkeypatch) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    output = tmp_path / "output"
-
+def test_cli_requires_config_file(tmp_path, monkeypatch) -> None:
     with pytest.raises(ConfigError, match="--config"):
         _make_config(build_parser().parse_args(["--config", ""]))
-    with pytest.raises(ConfigError, match="OUTPUT_DIR"):
-        _make_config(build_parser().parse_args(["--source", str(source), "--output", ""]))
-    with pytest.raises(ConfigError, match="SOURCE_DIR"):
-        _make_config(build_parser().parse_args(["--source", "   ", "--output", str(output)]))
-    with pytest.raises(ConfigError, match="OUTPUT_DIR"):
-        _make_config(
-            build_parser().parse_args(["--output", "  ", "--root", f"source={source}"])
-        )
+
+    monkeypatch.delenv("CONFIG_FILE", raising=False)
+    with pytest.raises(ConfigError, match="configuration file is required"):
+        _make_config(build_parser().parse_args([]))
 
     monkeypatch.setenv("CONFIG_FILE", "")
     with pytest.raises(ConfigError, match="CONFIG_FILE"):
         _make_config(build_parser().parse_args([]))
-    monkeypatch.delenv("CONFIG_FILE")
-    monkeypatch.setenv("SOURCE_DIR", "")
-    with pytest.raises(ConfigError, match="SOURCE_DIR"):
-        _make_config(build_parser().parse_args(["--output", str(output)]))
+
+    monkeypatch.setenv("CONFIG_FILE", str(tmp_path / "missing.toml"))
+    with pytest.raises(ConfigError, match="cannot read config file"):
+        _make_config(build_parser().parse_args([]))
 
 
 def test_timestamp_truncates_and_handles_out_of_range() -> None:
@@ -114,10 +116,14 @@ def test_non_utf8_and_newline_names_are_skipped_not_fatal(tmp_path, caplog) -> N
     (source / "line1\nline2.txt").write_text("nl", encoding="utf-8")
 
     config = Config(
-        source_dir=source,
         output_dir=output,
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix=r"\\server\share",
+        sources=(
+            Source(
+                source_dir=source,
+                plocate_prefix="/mnt/nas/data",
+                efu_prefix=r"\\server\share",
+            ),
+        ),
         incremental=True,
     )
     with caplog.at_level(logging.WARNING):
@@ -130,10 +136,14 @@ def test_non_utf8_and_newline_names_are_skipped_not_fatal(tmp_path, caplog) -> N
     assert "line1" not in text
 
     full_config = Config(
-        source_dir=source,
         output_dir=tmp_path / "full-output",
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix=r"\\server\share",
+        sources=(
+            Source(
+                source_dir=source,
+                plocate_prefix="/mnt/nas/data",
+                efu_prefix=r"\\server\share",
+            ),
+        ),
     )
     full = run_once(full_config, logging.getLogger("test"))
     assert full.files == 1
@@ -149,19 +159,27 @@ def test_output_equal_source_still_excludes_efu_when_disabled(tmp_path) -> None:
     (source / "a.txt").write_text("a", encoding="utf-8")
 
     with_efu = Config(
-        source_dir=source,
         output_dir=source,
-        plocate_prefix="/mnt/nas/users",
+        sources=(
+            Source(
+                source_dir=source,
+                plocate_prefix="/mnt/nas/users",
+                efu_prefix=r"\\server\users",
+            ),
+        ),
         efu_enabled=True,
-        efu_prefix=r"\\server\users",
     )
     run_once(with_efu, logging.getLogger("test"))
     assert (source / with_efu.efu_name).exists()
 
     without_efu = Config(
-        source_dir=source,
         output_dir=source,
-        plocate_prefix="/mnt/nas/users",
+        sources=(
+            Source(
+                source_dir=source,
+                plocate_prefix="/mnt/nas/users",
+            ),
+        ),
         efu_enabled=False,
     )
     stats = run_once(without_efu, logging.getLogger("test"))

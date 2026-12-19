@@ -34,7 +34,7 @@ Build locally:
 docker build -t nas-file-indexer .
 ```
 
-One-shot run (the output directory must be writable by the selected user; `--user "$(id -u):$(id -g)"` matches the host directory owner):
+Configuration is a TOML file. Start from [`config.example.toml`](config.example.toml), mount it read-only into the container, and pass its path with `CONFIG_FILE` (or `--config`):
 
 ```bash
 docker run --rm \
@@ -42,12 +42,10 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
+  -v ./indexer.toml:/config/indexer.toml:ro \
   -v /path/to/data:/data:ro \
   -v ./index:/index \
-  -e SOURCE_DIR=/data \
-  -e OUTPUT_DIR=/index \
-  -e PLOCATE_PREFIX=/mnt/nas/data \
-  -e EFU_PREFIX='\\server\share' \
+  -e CONFIG_FILE=/config/indexer.toml \
   nas-file-indexer --once
 ```
 
@@ -59,45 +57,16 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
+  -v ./indexer.toml:/config/indexer.toml:ro \
   -v /path/to/data:/data:ro \
   -v ./index:/index \
-  -e PLOCATE_PREFIX=/mnt/nas/data \
-  -e EFU_PREFIX='\\server\share' \
-  nas-file-indexer --interval 6h
-```
-
-Incremental daemon (recommended for large trees):
-
-```bash
-docker run --rm \
-  --read-only \
-  --user "$(id -u):$(id -g)" \
-  --cap-drop=ALL \
-  --security-opt=no-new-privileges \
-  -v /path/to/data:/data:ro \
-  -v ./index:/index \
-  -e PLOCATE_PREFIX=/mnt/nas/data \
-  -e EFU_PREFIX='\\server\share' \
-  -e INCREMENTAL=true \
-  -e INTERVAL=24h \
-  -e PUBLISH_DELAY=5s \
+  -e CONFIG_FILE=/config/indexer.toml \
   nas-file-indexer
 ```
 
-See [`compose.example.yml`](compose.example.yml) for a Compose example and [`config.example.toml`](config.example.toml) for a multi-source config file, for example mounted read-only at `/config/indexer.toml`:
+Incremental daemon (recommended for large trees) uses the same TOML file with `incremental = true` and `output_dir = "/index"`.
 
-```yaml
-services:
-  nas-file-indexer:
-    image: ghcr.io/gentlefly/nas-file-indexer:latest
-    read_only: true
-    volumes:
-      - ./indexer.toml:/config/indexer.toml:ro
-      - /path/to/data:/data:ro
-      - ./index:/index
-    environment:
-      CONFIG_FILE: /config/indexer.toml
-```
+See [`compose.example.yml`](compose.example.yml) for a Compose example and [`config.example.toml`](config.example.toml) for a multi-source configuration. The container image runs as UID/GID `568:568`; the output directory must be writable by that user or override it with `--user`.
 
 Outputs:
 
@@ -109,11 +78,11 @@ Outputs:
 
 ## Configuration
 
-Configuration is either a TOML file (`--config` / `CONFIG_FILE`, supports multiple sources) or the legacy single-source CLI flags/environment variables. A config file cannot be combined with legacy configuration flags/env vars; mixing them fails explicitly with exit code 2.
+Configuration is TOML-only. Use `--config FILE` or set `CONFIG_FILE=FILE`. A configuration file must contain at least one `[[sources]]` table. If neither `--config` nor `CONFIG_FILE` is provided, the process exits with code 2.
 
 ### TOML config and multiple sources
 
-Use `--config FILE` or `CONFIG_FILE=FILE`. The file contains optional global settings and one or more `[[sources]]` tables. All source trees are published into the same `plocate.db` and `files.efu`, each using its own client-facing prefixes and filters:
+The file contains optional global settings and one or more `[[sources]]` tables. All source trees are published into the same `plocate.db` and `files.efu`, each using its own client-facing prefixes and filters:
 
 ```toml
 output_dir = "/index"
@@ -140,6 +109,20 @@ excludes = [".git"]
 exclude_paths = []
 ```
 
+Global keys:
+
+| Key | Default | Description |
+|---|---|---|
+| `output_dir` | `/index` | Directory for the generated indexes and catalog |
+| `efu_enabled` | `true` | Enable/disable EFU output |
+| `incremental` | `false` | Use SQLite catalog + inotify + directory-mtime reconciliation |
+| `interval` | `"24h"` | Delay between passes/reconciliations (`s`, `m`, `h`, `d`) |
+| `publish_delay` | `"5s"` | Debounce delay before publishing after inotify changes |
+| `plocate_name` | `"plocate.db"` | Output file name for plocate DB |
+| `efu_name` | `"files.efu"` | Output file name for EFU |
+| `catalog_name` | `"catalog.sqlite3"` | SQLite catalog file name for incremental mode |
+| `plocate_build` | `"plocate-build"` | Path to `plocate-build` executable |
+
 Per-source keys:
 
 | Key | Required | Description |
@@ -153,53 +136,29 @@ Per-source keys:
 | `excludes` | no | Array of basename `fnmatch` patterns; defaults to `[".git", ".hg", ".svn"]`; `[]` disables defaults |
 | `exclude_paths` | no | Array of relative paths/subtrees under this source to skip; default `[]` |
 
-Global keys: `output_dir` (default `/index`), `efu_enabled` (default `true`), `plocate_name` (default `plocate.db`), `efu_name` (default `files.efu`), `plocate_build` (default `plocate-build`), `catalog_name` (default `catalog.sqlite3`), `incremental` (default `false`), `interval` (default `"24h"`), `publish_delay` (default `"5s"`). Unknown keys are rejected. Relative filesystem paths are interpreted relative to the process working directory.
+Unknown keys are rejected. Relative filesystem paths are interpreted relative to the process working directory.
 
-For ad hoc multi-root runs without a TOML file, repeat `--root KEY=VALUE,...` (using `;` inside `excludes`/`exclude_paths`):
+### CLI options
 
-```bash
-nas-file-indexer \
-  --output /index \
-  --root 'name=users,source=/data/users,plocate_prefix=/mnt/nas/users,efu_prefix=\\server\users' \
-  --root 'name=media,source=/data/media,plocate_prefix=/mnt/nas/media,efu_prefix=\\server\media,exclude_paths=cache;tmp' \
-  --once
-```
+| Option | Environment | Description |
+|---|---|---|
+| `--config FILE` | `CONFIG_FILE` | TOML configuration file (required) |
+| `--once` | — | Run one index/reconciliation pass and exit |
+| `--log-level LEVEL` | `LOG_LEVEL` | Logging level (default `INFO`) |
+| `--version` | — | Print version and exit |
 
-### Legacy single-source CLI/env
+### Upgrading to 1.0.0
 
-Everything can be configured with CLI flags or environment variables; CLI flags take precedence.
-
-| CLI flag | Environment | Default | Description |
-|---|---|---|---|
-| `--config` | `CONFIG_FILE` | — | TOML config file (multi-source); mutually exclusive with legacy configuration options |
-| `--root` | — | — | Repeatable ad hoc source `KEY=VALUE,...`; mutually exclusive with legacy per-source flags/env |
-| `--source` | `SOURCE_DIR` | `/data` | Directory tree to index (single-source mode) |
-| `--output` | `OUTPUT_DIR` | `/index` | Directory for the generated indexes |
-| `--plocate-prefix` | `PLOCATE_PREFIX` | value of `--source` | Prefix written into `plocate.db` paths |
-| `--efu` / `--no-efu` | `EFU_ENABLED` | `true` | Enable/disable EFU output |
-| `--efu-prefix` | `EFU_PREFIX` | `\\server\share` | Windows/UNC prefix written into EFU paths |
-| `--efu-relative` / `--no-efu-relative` | `EFU_RELATIVE` | `false` | Write EFU paths relative to the EFU file location; ignores `EFU_PREFIX` |
-| `--efu-relative-prefix` | `EFU_RELATIVE_PREFIX` | empty | Optional relative prefix from EFU location to shared root, e.g. `..` when EFU is in a subdirectory |
-| `--exclude` | `EXCLUDES` | `.git,.hg,.svn` | Comma-separated fnmatch patterns matched against basenames |
-| `--exclude-path` | `EXCLUDE_PATHS` | empty | Comma-separated relative paths/subtrees under `SOURCE_DIR` to skip |
-| `--once` | — | off | Run one index pass and exit |
-| `--incremental` | `INCREMENTAL` | `false` | Use SQLite catalog + inotify + directory-mtime reconciliation |
-| `--catalog-name` | `CATALOG_NAME` | `catalog.sqlite3` | SQLite catalog file name in `OUTPUT_DIR` |
-| `--publish-delay` | `PUBLISH_DELAY` | `5s` | Debounce delay before publishing after inotify changes |
-| `--interval` | `INTERVAL` | `24h` | Delay between passes/reconciliations (`s`, `m`, `h`, `d`) |
-| `--plocate-name` | `PLOCATE_NAME` | `plocate.db` | Output file name for plocate DB |
-| `--efu-name` | `EFU_NAME` | `files.efu` | Output file name for EFU |
-| `--plocate-build` | `PLOCATE_BUILD` | `plocate-build` | Path to `plocate-build` executable |
-| `--log-level` | `LOG_LEVEL` | `INFO` | Log level |
+Version 1.0.0 removes the legacy single-source CLI flags and environment variables (`--source`, `--output`, `--plocate-prefix`, `--efu-prefix`, `--efu-relative`, `--exclude`, `--incremental`, `--interval`, `SOURCE_DIR`, `OUTPUT_DIR`, `PLOCATE_PREFIX`, `EFU_PREFIX`, etc.) and the ad hoc `--root` option. Convert those settings into a TOML file and pass it with `--config` or `CONFIG_FILE`.
 
 ## Incremental mode
 
-Without `--incremental`, every run performs a complete directory walk. With incremental mode enabled, the indexer keeps a SQLite catalog in `OUTPUT_DIR/catalog.sqlite3`:
+Incremental mode is enabled with `incremental = true` in the TOML config. The indexer keeps a SQLite catalog in `output_dir/catalog.sqlite3`:
 
 1. The first run performs a full scan and stores paths and directory `mtime`/`ctime` in SQLite.
-2. In daemon mode, an `inotify` watcher tracks directory namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`) and updates the catalog without rescanning unchanged files. Changes are published after `PUBLISH_DELAY`.
-3. Every `INTERVAL`, directory `mtime`/`ctime` values are reconciled; only changed directories are scanned. This catches changes missed while the watcher was down, `IN_Q_OVERFLOW`, or watch setup failures.
-4. `--incremental --once` performs the catalog update/reconciliation pass and exits without starting the watcher — useful for cron/systemd timers.
+2. In daemon mode, an `inotify` watcher tracks directory namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`) and updates the catalog without rescanning unchanged files. Changes are published after `publish_delay`.
+3. Every `interval`, directory `mtime`/`ctime` values are reconciled; only changed directories are scanned. This catches changes missed while the watcher was down, `IN_Q_OVERFLOW`, or watch setup failures.
+4. `--once` with `incremental = true` performs the catalog update/reconciliation pass and exits without starting the watcher — useful for cron/systemd timers.
 5. If `inotify` is unavailable or the watch limit is reached, the daemon keeps any watches already installed and uses partial watches; directories without a watch are picked up by periodic reconciliation. A warning is logged when the catalog directory count exceeds `fs.inotify.max_user_watches`.
 
 In incremental mode, `files.efu` contains **only the `Filename` column**. Size and modification time are intentionally omitted because content-only changes do not alter a parent directory's `mtime`; keeping metadata would make it stale. Full-scan mode keeps `Filename,Size,Date Modified`.
@@ -215,89 +174,94 @@ sysctl fs.inotify.max_user_watches
 
 Each watch costs roughly 1 KB of kernel memory. The container cannot raise this limit itself. At startup the daemon compares the catalog directory count with `fs.inotify.max_user_watches` and logs a warning before installing watches when the limit is too low. If the limit is hit anyway, it keeps the already installed watches (partial-watch mode) and relies on periodic directory reconciliation for the remaining directories; raise the sysctl and restart for full live updates.
 
-Changing `SOURCE_DIR`, `EXCLUDES`, `EXCLUDE_PATHS`, source entries, or per-source prefixes automatically triggers a full catalog rebuild on the next incremental run. Delete `catalog.sqlite3` to force a rebuild manually. One catalog database stores all configured sources under separate namespaces.
+Changing `sources`, `output_dir`, `excludes`, `exclude_paths`, or per-source prefixes automatically triggers a full catalog rebuild on the next incremental run. Delete `catalog.sqlite3` to force a rebuild manually. One catalog database stores all configured sources under separate namespaces.
 
 ### Path prefixes
 
-`PLOCATE_PREFIX` tells the indexer how the same tree is mounted on Linux clients:
+`plocate_prefix` tells the indexer how the same tree is mounted on Linux clients:
 
 ```text
-container source: /data/docs/report.pdf
-PLOCATE_PREFIX:   /mnt/nas/data
-plocate.db path:  /mnt/nas/data/docs/report.pdf
+container source:   /data/docs/report.pdf
+plocate_prefix:     /mnt/nas/users
+plocate.db path:    /mnt/nas/users/docs/report.pdf
 ```
 
-`EFU_PREFIX` tells the indexer how Windows clients access the same tree:
+`efu_prefix` tells the indexer how Windows clients access the same tree:
 
 ```text
-container source:    /data/docs/report.pdf
-EFU_PREFIX:          \\server\share
-EFU path:            \\server\share\docs\report.pdf
+container source:   /data/docs/report.pdf
+efu_prefix:         \\server\users
+EFU path:           \\server\users\docs\report.pdf
 ```
 
 A mapped drive prefix such as `U:` also works.
 
 ### Excluding paths
 
-`EXCLUDES` matches basenames (`.git`, `*.tmp`). `EXCLUDE_PATHS` excludes specific paths relative to `SOURCE_DIR`, including whole subtrees:
+`excludes` matches basenames (`.git`, `*.tmp`). `exclude_paths` excludes specific paths relative to the source root, including whole subtrees:
 
-```bash
-nas-file-indexer --exclude-path alice/cache --exclude-path alice/tmp --once
-```
-
-or:
-
-```yaml
-environment:
-  EXCLUDE_PATHS: alice/cache,alice/tmp
+```toml
+[[sources]]
+source = "/data"
+plocate_prefix = "/mnt/nas/data"
+excludes = [".git", ".hg", ".svn", "*.tmp"]
+exclude_paths = ["alice/cache", "alice/tmp"]
 ```
 
 Rules:
 
-- paths are relative to `SOURCE_DIR`; absolute paths and `.`/`..` components are rejected;
+- paths are relative to that source's `source`; absolute paths and `.`/`..` components are rejected;
 - excluding a directory excludes everything below it;
-- `OUTPUT_DIR` may be inside `SOURCE_DIR` only when its relative path is excluded, for example:
+- `output_dir` may be inside a source only when its relative path is listed in `exclude_paths`, for example:
 
-```yaml
-environment:
-  SOURCE_DIR: /data
-  OUTPUT_DIR: /data/index
-  EXCLUDE_PATHS: index
+```toml
+output_dir = "/data/index"
+
+[[sources]]
+source = "/data"
+plocate_prefix = "/mnt/nas/data"
+exclude_paths = ["index"]
 ```
 
-- `OUTPUT_DIR` may also equal `SOURCE_DIR` (output files directly in the shared tree root, e.g. `/data/plocate.db` and `/data/files.efu`). In that case the indexer automatically excludes its own artifacts (`PLOCATE_NAME`, `EFU_NAME`, `CATALOG_NAME` and SQLite journal files, `.nas-file-indexer.lock`, `.nas-file-indexer-*`) from scanning and does not republish merely because those output files changed. `SOURCE_DIR` must be writable in this mode.
+- `output_dir` may also equal a source root (output files directly in the shared tree root, e.g. `/data/plocate.db` and `/data/files.efu`). In that case the indexer automatically excludes its own artifacts (`plocate_name`, `efu_name`, `catalog_name` and SQLite journal files, `.nas-file-indexer.lock`, `.nas-file-indexer-*`) from scanning and does not republish merely because those output files changed. The source directory must be writable in this mode.
 
 Example with outputs directly in the shared tree:
 
-```yaml
-environment:
-  SOURCE_DIR: /data
-  OUTPUT_DIR: /data
-  PLOCATE_PREFIX: /mnt/nas/users
-  EFU_RELATIVE: "true"
-  INCREMENTAL: "true"
+```toml
+output_dir = "/data"
+incremental = true
+
+[[sources]]
+source = "/data"
+plocate_prefix = "/mnt/nas/users"
+efu_relative = true
 ```
 
 ### Relative EFU paths
 
-With `EFU_RELATIVE=true` (or `--efu-relative`), EFU entries are written relative to the EFU file location:
+With `efu_relative = true`, EFU entries are written relative to the EFU file location:
 
 ```text
 EFU file:     /mnt/nas/data/files.efu
 EFU entry:    alice\docs\report.pdf
 ```
 
-Everything resolves such entries relative to where the EFU file is opened. Place `files.efu` in the root of the shared tree (for example on a mapped drive `U:\files.efu` or `\\server\share\files.efu`). If the EFU file is copied elsewhere, relative paths resolve to that copy's location and will not point at the original files. `EFU_PREFIX` is ignored in this mode. This option does not affect plocate paths.
+Everything resolves such entries relative to where the EFU file is opened. Place `files.efu` in the root of the shared tree (for example on a mapped drive `U:\files.efu` or `\\server\share\files.efu`). If the EFU file is copied elsewhere, relative paths resolve to that copy's location and will not point at the original files. `efu_prefix` is ignored in this mode. This option does not affect plocate paths.
 
-If `files.efu` lives in a subdirectory of the shared tree (for example `.nas-index/files.efu`), set `EFU_RELATIVE_PREFIX=..` to prefix entries with `..`:
+If `files.efu` lives in a subdirectory of the shared tree (for example `.nas-index/files.efu`), set `efu_relative_prefix = ".."` to prefix entries with `..`:
 
-```yaml
-environment:
-  EFU_RELATIVE: "true"
-  EFU_RELATIVE_PREFIX: ".."
+```toml
+output_dir = "/data/.nas-index"
+
+[[sources]]
+source = "/data"
+plocate_prefix = "/mnt/nas/users"
+efu_relative = true
+efu_relative_prefix = ".."
+exclude_paths = [".nas-index"]
 ```
 
-Entries become `..\alice\docs\report.pdf`, which EFU resolves relative to the EFU location back to the shared root. The prefix must be a relative Windows path; absolute/UNC prefixes are rejected. `EFU_RELATIVE_PREFIX` is only valid with `EFU_RELATIVE=true`.
+Entries become `..\alice\docs\report.pdf`, which EFU resolves relative to the EFU location back to the shared root. The prefix must be a relative Windows path; absolute/UNC prefixes are rejected. `efu_relative_prefix` is only valid with `efu_relative = true`.
 
 ## Using the outputs
 
@@ -333,9 +297,9 @@ EFU is a snapshot, not a live change stream. If real-time updates are required, 
 - Multiple sources share one combined `plocate.db`, `files.efu`, and catalog while keeping per-source path prefixes and filters.
 - Symlinks are not followed.
 - Files and directories whose names are not valid UTF-8, or contain newlines/NUL bytes, are skipped with a warning instead of aborting publication.
-- Output files are written to a temporary directory inside `OUTPUT_DIR` and individually replaced with `os.replace` (the pair is not switched as one transaction); a persisted pending-publish marker ensures a failed or interrupted publication is retried on the next pass, and stale temporary directories are cleaned on startup.
+- Output files are written to a temporary directory inside `output_dir` and individually replaced with `os.replace` (the pair is not switched as one transaction); a persisted pending-publish marker ensures a failed or interrupted publication is retried on the next pass, and stale temporary directories are cleaned on startup.
 - A `.nas-file-indexer.lock` file prevents overlapping runs.
-- `OUTPUT_DIR` must not be inside a source root unless its relative path is excluded; matching source roots are allowed with automatic artifact exclusion.
+- `output_dir` must not be inside a source root unless its relative path is excluded; matching source roots are allowed with automatic artifact exclusion.
 - The scanner uses UTF-8 paths and CSV escaping for EFU; filenames outside UTF-8 are skipped to keep one portable index.
 - The container image runs as UID/GID `568:568`; mount the output directory writable by that user or override with `--user`.
 - The `inotify` watcher subscribes only to namespace events; it ignores file content changes and attributes to avoid noise from media reads/writes.
@@ -357,18 +321,3 @@ docker build -t nas-file-indexer .
 ```
 
 A draft TrueNAS Apps catalog package (`community` train) is available in [`packaging/truenas-app/`](packaging/truenas-app/). Check it locally with `scripts/check-truenas-app.sh` (add `--full` for Docker Compose tests).
-
-## Limitations
-
-- Filename metadata only; file contents are not indexed.
-- EFU is a point-in-time snapshot.
-- In incremental mode, EFU contains filenames only and file content changes without rename are not tracked.
-- `inotify` uses one kernel watch per directory; large trees may require raising `fs.inotify.max_user_watches` on the host.
-- Watches do not survive a process restart; the startup reconciliation pass and periodic `mtime` checks cover missed changes.
-- Filenames containing newlines, NUL bytes or invalid UTF-8 are skipped with a warning because the plaintext `plocate-build` list is line-oriented and the shared index must remain portable.
-- EFU timestamps outside the supported calendar range are emitted as an empty optional field rather than aborting publication.
-- The project targets Linux/Docker; it is not a native Windows service.
-
-## License
-
-MIT — see [LICENSE](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for bundled Debian components.

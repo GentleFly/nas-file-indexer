@@ -142,7 +142,7 @@ def publish_indexes(
         list_path = temp_dir / "plocate.list"
         db_path = temp_dir / config.plocate_name
         efu_path: Path | None = temp_dir / config.efu_name if config.efu_enabled else None
-        default_source = config.get_sources()[0]
+        default_source = config.sources[0]
 
         entry_count = 0
         directories = 0
@@ -238,7 +238,7 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
             log.warning("skipping %s: %s", location, exc.strerror or exc)
 
         def scan_sources() -> Iterator[SourcedEntry]:
-            for source in config.get_sources():
+            for source in config.sources:
                 for entry in scan_tree(
                     source.source_dir,
                     config.effective_excludes(source),

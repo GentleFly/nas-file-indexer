@@ -1,6 +1,6 @@
 # Example nas-file-indexer TOML configuration for multiple source trees.
 # Load with CONFIG_FILE=/config/indexer.toml or --config /config/indexer.toml.
-# Do not combine a config file with legacy single-source flags/env vars.
+# Configuration is TOML-only; pass this file via --config or CONFIG_FILE.
 
 output_dir = "/index"
 efu_enabled = true

@@ -12,7 +12,7 @@ from typing import Callable, Iterator
 
 import pytest
 
-from nas_file_indexer.config import Config
+from nas_file_indexer.config import Config, Source
 from nas_file_indexer.incremental import (
     IncrementalStats,
     run_incremental_daemon,
@@ -25,12 +25,27 @@ pytestmark = pytest.mark.skipif(not HAS_PLOCATE, reason="plocate-build/plocate a
 
 
 def make_config(tmp_path: Path, source: Path, output: Path, **overrides) -> Config:
-    values = dict(
+    source_overrides = {}
+    for key in (
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    ):
+        if key in overrides:
+            source_overrides[key] = overrides.pop(key)
+    source_obj = Source(
         source_dir=source,
+        plocate_prefix=source_overrides.pop("plocate_prefix", "/mnt/nas/users"),
+        efu_prefix=source_overrides.pop("efu_prefix", r"\\server\users"),
+        **source_overrides,
+    )
+    values = dict(
         output_dir=output,
-        plocate_prefix="/mnt/nas/users",
+        sources=(source_obj,),
         efu_enabled=True,
-        efu_prefix=r"\\server\users",
         incremental=True,
         interval_seconds=3600,
         publish_delay_seconds=0.05,
@@ -381,21 +396,22 @@ def test_cli_incremental_once_with_relative_efu(tmp_path: Path) -> None:
     create_tree(source)
     (source / "alice" / "cache").mkdir()
     (source / "alice" / "cache" / "hidden.txt").write_text("hidden", encoding="utf-8")
-    code = main(
-        [
-            "--source",
-            str(source),
-            "--output",
-            str(output),
-            "--plocate-prefix",
-            "/mnt/nas/users",
-            "--efu-relative",
-            "--exclude-path",
-            "alice/cache",
-            "--incremental",
-            "--once",
-        ]
+    config_path = tmp_path / "indexer.toml"
+    config_path.write_text(
+        f"""
+output_dir = "{output}"
+incremental = true
+
+[[sources]]
+name = "users"
+source = "{source}"
+plocate_prefix = "/mnt/nas/users"
+efu_relative = true
+exclude_paths = ["alice/cache"]
+""",
+        encoding="utf-8",
     )
+    code = main(["--config", str(config_path), "--once"])
     assert code == 0
     assert (output / "plocate.db").exists()
     assert (output / "files.efu").exists()
