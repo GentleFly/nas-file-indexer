@@ -44,3 +44,21 @@ To submit to `truenas/apps`, copy `ix-dev/community/nas-file-indexer/` into a fo
 - Rendered with the official `ghcr.io/truenas/apps_validation:slim` `apps_render_app`; generated Compose includes the permissions helper, read-only source mounts, read-only `/config/indexer.toml`, writable `/out`, UID/GID 568, and healthcheck.
 - Generated TOML parses with Python `tomllib`; runs the 0.7.0 image as UID/GID 568 with the generated config and produces `plocate.db`, `files.efu`, and `catalog.sqlite3`.
 - Ran the repository metadata generator (`generate_metadata.py --train community --app nas-file-indexer`) successfully; it generated `item.yaml` and updated `app.yaml` / README metadata (version `1.0.1`).
+
+## Repeatable local checks
+
+Use the repository script:
+
+```bash
+scripts/check-truenas-app.sh
+scripts/check-truenas-app.sh --update   # update the cached truenas/apps clone first
+scripts/check-truenas-app.sh --full     # also run Docker Compose app tests
+```
+
+The script sparse-clones `truenas/apps` into `~/.cache/nas-file-indexer/truenas-apps` (override with `TRUENAS_APPS_DIR`), copies the draft app into `ix-dev/community/nas-file-indexer`, prepares libraries, regenerates metadata, fails if generated metadata differs from the draft, renders every `test_values/*.yaml` with the official validation image, and checks the generated TOML. `--full` additionally runs the official `ci.py` Docker Compose app test for each test values file; it requires the local `docker compose` plugin.
+
+For continuous reruns during editing:
+
+```bash
+watchexec -r -e yaml,toml,py,sh -- scripts/check-truenas-app.sh
+```
