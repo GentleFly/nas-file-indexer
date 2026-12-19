@@ -5,7 +5,7 @@
 
 Lightweight filename indexer for mounted directory trees.
 
-It walks a source directory and publishes two artifacts:
+It walks one or more source directories and publishes two combined artifacts:
 
 - **`plocate.db`** — a [plocate](https://github.com/steinar/plocate) database for Linux `locate`/`plocate`;
 - **`files.efu`** — an [Everything File List](https://www.voidtools.com/support/everything/file_lists/) (EFU) for [Everything](https://www.voidtools.com/) on Windows.
@@ -72,7 +72,20 @@ docker run --rm \
   nas-file-indexer
 ```
 
-See [`compose.example.yml`](compose.example.yml) for a Compose example.
+See [`compose.example.yml`](compose.example.yml) for a Compose example and [`config.example.toml`](config.example.toml) for a multi-source config file, for example mounted read-only at `/config/indexer.toml`:
+
+```yaml
+services:
+  nas-file-indexer:
+    image: ghcr.io/gentlefly/nas-file-indexer:latest
+    read_only: true
+    volumes:
+      - ./indexer.toml:/config/indexer.toml:ro
+      - /path/to/data:/data:ro
+      - ./index:/index
+    environment:
+      CONFIG_FILE: /config/indexer.toml
+```
 
 Outputs:
 
@@ -84,11 +97,71 @@ Outputs:
 
 ## Configuration
 
+Configuration is either a TOML file (`--config` / `CONFIG_FILE`, supports multiple sources) or the legacy single-source CLI flags/environment variables. A config file cannot be combined with legacy configuration flags/env vars; mixing them fails explicitly with exit code 2.
+
+### TOML config and multiple sources
+
+Use `--config FILE` or `CONFIG_FILE=FILE`. The file contains optional global settings and one or more `[[sources]]` tables. All source trees are published into the same `plocate.db` and `files.efu`, each using its own client-facing prefixes and filters:
+
+```toml
+output_dir = "/index"
+efu_enabled = true
+incremental = true
+interval = "24h"
+publish_delay = "5s"
+catalog_name = "catalog.sqlite3"
+
+[[sources]]
+name = "users"
+source = "/data/users"
+plocate_prefix = "/mnt/nas/users"
+efu_prefix = '\\server\users'
+excludes = [".git", ".hg", ".svn"]
+exclude_paths = ["@eaDir", "#recycle"]
+
+[[sources]]
+name = "media"
+source = "/data/media"
+plocate_prefix = "/mnt/nas/media"
+efu_prefix = '\\server\media'
+excludes = [".git"]
+exclude_paths = []
+```
+
+Per-source keys:
+
+| Key | Required | Description |
+|---|---|---|
+| `name` | no | Unique source name used in logs and as the catalog namespace; defaults to `source-1`, `source-2`, … |
+| `source` | yes | Directory tree to index |
+| `plocate_prefix` | no | Prefix written into `plocate.db` paths for this source; defaults to `source` |
+| `efu_prefix` | no | Windows/UNC prefix written into EFU paths; defaults to `\\server\share` |
+| `efu_relative` | no | Write this source's EFU paths relative to the EFU file location; default `false` |
+| `efu_relative_prefix` | no | Relative Windows prefix such as `..` for this source; requires `efu_relative = true` |
+| `excludes` | no | Array of basename `fnmatch` patterns; defaults to `[".git", ".hg", ".svn"]`; `[]` disables defaults |
+| `exclude_paths` | no | Array of relative paths/subtrees under this source to skip; default `[]` |
+
+Global keys: `output_dir` (default `/index`), `efu_enabled` (default `true`), `plocate_name` (default `plocate.db`), `efu_name` (default `files.efu`), `plocate_build` (default `plocate-build`), `catalog_name` (default `catalog.sqlite3`), `incremental` (default `false`), `interval` (default `"24h"`), `publish_delay` (default `"5s"`). Unknown keys are rejected. Relative filesystem paths are interpreted relative to the process working directory.
+
+For ad hoc multi-root runs without a TOML file, repeat `--root KEY=VALUE,...` (using `;` inside `excludes`/`exclude_paths`):
+
+```bash
+nas-file-indexer \
+  --output /index \
+  --root 'name=users,source=/data/users,plocate_prefix=/mnt/nas/users,efu_prefix=\\server\users' \
+  --root 'name=media,source=/data/media,plocate_prefix=/mnt/nas/media,efu_prefix=\\server\media,exclude_paths=cache;tmp' \
+  --once
+```
+
+### Legacy single-source CLI/env
+
 Everything can be configured with CLI flags or environment variables; CLI flags take precedence.
 
 | CLI flag | Environment | Default | Description |
 |---|---|---|---|
-| `--source` | `SOURCE_DIR` | `/data` | Directory tree to index |
+| `--config` | `CONFIG_FILE` | — | TOML config file (multi-source); mutually exclusive with legacy configuration options |
+| `--root` | — | — | Repeatable ad hoc source `KEY=VALUE,...`; mutually exclusive with legacy per-source flags/env |
+| `--source` | `SOURCE_DIR` | `/data` | Directory tree to index (single-source mode) |
 | `--output` | `OUTPUT_DIR` | `/index` | Directory for the generated indexes |
 | `--plocate-prefix` | `PLOCATE_PREFIX` | value of `--source` | Prefix written into `plocate.db` paths |
 | `--efu` / `--no-efu` | `EFU_ENABLED` | `true` | Enable/disable EFU output |
@@ -130,7 +203,7 @@ sysctl fs.inotify.max_user_watches
 
 Each watch costs roughly 1 KB of kernel memory. The container cannot raise this limit itself.
 
-Changing `SOURCE_DIR` or `EXCLUDES` automatically triggers a full catalog rebuild on the next run. Delete `catalog.sqlite3` to force a rebuild manually.
+Changing `SOURCE_DIR`, `EXCLUDES`, `EXCLUDE_PATHS`, source entries, or per-source prefixes automatically triggers a full catalog rebuild on the next incremental run. Delete `catalog.sqlite3` to force a rebuild manually. One catalog database stores all configured sources under separate namespaces.
 
 ### Path prefixes
 
@@ -244,14 +317,15 @@ EFU is a snapshot, not a live change stream. If real-time updates are required, 
 
 ## Design
 
-- Full-scan mode walks the source tree with `os.scandir`; incremental mode reconciles a SQLite catalog and watches directories with `inotify`.
+- Full-scan mode walks the source tree(s) with `os.scandir`; incremental mode reconciles a SQLite catalog and watches directories with `inotify` per source.
+- Multiple sources share one combined `plocate.db`, `files.efu`, and catalog while keeping per-source path prefixes and filters.
 - Symlinks are not followed.
 - Output is written to a temporary directory inside `OUTPUT_DIR` and published with atomic `os.replace` calls.
 - A `.nas-file-indexer.lock` file prevents overlapping runs.
-- `OUTPUT_DIR` must not be inside `SOURCE_DIR`.
+- `OUTPUT_DIR` must not be inside a source root unless its relative path is excluded; matching source roots are allowed with automatic artifact exclusion.
 - The scanner uses UTF-8 paths and CSV escaping for EFU.
 - The `inotify` watcher subscribes only to namespace events; it ignores file content changes and attributes to avoid noise from media reads/writes.
-- No runtime Python dependencies beyond the standard library; `plocate-build` must be installed for database creation.
+- No runtime Python dependencies beyond the standard library; `plocate-build` must be installed for database creation. TOML parsing uses `tomllib`, so Python 3.11+ is required.
 
 ## Development
 

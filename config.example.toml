@@ -1,0 +1,29 @@
+# Example nas-file-indexer TOML configuration for multiple source trees.
+# Load with CONFIG_FILE=/config/indexer.toml or --config /config/indexer.toml.
+# Do not combine a config file with legacy single-source flags/env vars.
+
+output_dir = "/index"
+efu_enabled = true
+incremental = true
+interval = "24h"
+publish_delay = "5s"
+catalog_name = "catalog.sqlite3"
+plocate_name = "plocate.db"
+efu_name = "files.efu"
+plocate_build = "plocate-build"
+
+[[sources]]
+name = "users"
+source = "/data/users"
+plocate_prefix = "/mnt/nas/users"
+efu_prefix = '\\server\users'
+excludes = [".git", ".hg", ".svn"]
+exclude_paths = []
+
+[[sources]]
+name = "media"
+source = "/data/media"
+plocate_prefix = "/mnt/nas/media"
+efu_prefix = '\\server\media'
+excludes = [".git"]
+exclude_paths = ["cache", "tmp"]

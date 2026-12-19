@@ -3,6 +3,14 @@ services:
     image: ghcr.io/gentlefly/nas-file-indexer:latest
     restart: unless-stopped
     read_only: true
+    # Multi-source TOML configuration (recommended when indexing more than one root).
+    # See config.example.toml and mount it read-only:
+    # volumes:
+    #   - ./config.example.toml:/config/indexer.toml:ro
+    #   - /path/to/data:/data:ro
+    #   - ./index:/index
+    # environment:
+    #   CONFIG_FILE: /config/indexer.toml
     volumes:
       - /path/to/data:/data:ro
       - ./index:/index

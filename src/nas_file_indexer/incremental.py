@@ -4,16 +4,17 @@ import fnmatch
 import json
 import logging
 import os
+import select
 import stat
 import threading
 import time
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 from .catalog import Catalog, CatalogEntry
-from .config import Config, is_path_excluded
-from .indexer import PublishResult, output_lock, publish_indexes
+from .config import Config, Source, is_path_excluded
+from .indexer import PublishResult, SourcedEntry, output_lock, publish_indexes
 from .scanner import TreeEntry, scan_tree
 from .watcher import (
     IN_DELETE_SELF,
@@ -25,7 +26,10 @@ from .watcher import (
     WatchError,
 )
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+
+WatcherMap = Mapping[str, InotifyWatcher]
+WatcherInput = InotifyWatcher | WatcherMap | None
 
 
 @dataclass(frozen=True)
@@ -48,8 +52,8 @@ def _parent_path(rel_path: str) -> str:
     return rel_path.rsplit("/", 1)[0]
 
 
-def _actual_path(config: Config, rel_path: str) -> Path:
-    root = config.source_dir.resolve()
+def _actual_path(source: Source, rel_path: str) -> Path:
+    root = source.source_dir.resolve()
     return root / rel_path if rel_path else root
 
 
@@ -66,14 +70,56 @@ def _warnings_logger(logger: logging.Logger, warnings: list[int]):
     return on_error
 
 
-def _catalog_entries(catalog: Catalog) -> Iterator[TreeEntry]:
-    for entry in catalog.iter_entries():
-        yield TreeEntry(
-            rel_path=entry.path,
-            is_dir=entry.is_dir,
-            size=entry.size,
-            mtime_ns=entry.mtime_ns,
-            ctime_ns=entry.ctime_ns,
+def _source_specs(config: Config) -> list[dict[str, object]]:
+    specs: list[dict[str, object]] = []
+    for key, source in config.iter_sources():
+        specs.append(
+            {
+                "key": key,
+                "source_dir": str(source.source_dir.resolve()),
+                "plocate_prefix": source.plocate_prefix,
+                "efu_prefix": source.efu_prefix,
+                "efu_relative": source.efu_relative,
+                "efu_relative_prefix": source.efu_relative_prefix,
+                "excludes": list(config.effective_excludes(source)),
+                "exclude_paths": list(config.effective_exclude_paths(source)),
+            }
+        )
+    return specs
+
+
+def _expected_sources_json(config: Config) -> str:
+    return json.dumps(_source_specs(config), sort_keys=True, ensure_ascii=False)
+
+
+def _resolve_source(
+    config: Config,
+    source: Source | None,
+    source_key: str | None,
+) -> tuple[str, Source]:
+    if source is not None and source_key is not None:
+        return source_key, source
+    default_key, default_source = config.iter_sources()[0]
+    return source_key or default_key, source or default_source
+
+
+def _watcher_for(watcher: WatcherInput, key: str) -> InotifyWatcher | None:
+    if isinstance(watcher, Mapping):
+        return watcher.get(key)
+    return watcher
+
+
+def _catalog_entries(catalog: Catalog, source_key: str, source: Source) -> Iterator[SourcedEntry]:
+    for entry in catalog.iter_entries(root=source_key):
+        yield SourcedEntry(
+            source,
+            TreeEntry(
+                rel_path=entry.path,
+                is_dir=entry.is_dir,
+                size=entry.size,
+                mtime_ns=entry.mtime_ns,
+                ctime_ns=entry.ctime_ns,
+            ),
         )
 
 
@@ -82,9 +128,13 @@ def publish_from_catalog(
     config: Config,
     logger: logging.Logger,
 ) -> PublishResult:
+    def entries() -> Iterator[SourcedEntry]:
+        for key, source in config.iter_sources():
+            yield from _catalog_entries(catalog, key, source)
+
     return publish_indexes(
         config,
-        _catalog_entries(catalog),
+        entries(),
         logger,
         efu_filename_only=True,
     )
@@ -95,40 +145,42 @@ def full_scan_catalog(
     config: Config,
     logger: logging.Logger,
 ) -> int:
-    """Rebuild the SQLite catalog from a complete directory walk."""
+    """Rebuild the SQLite catalog from complete walks of all sources."""
     catalog.clear()
-    root = config.source_dir.resolve()
-    root_stat = os.stat(root)
-    catalog.upsert_dir("", None, root_stat.st_mtime_ns, root_stat.st_ctime_ns)
-
     warnings = [0]
     on_error = _warnings_logger(logger, warnings)
-    for entry in scan_tree(
-        config.source_dir,
-        config.effective_excludes(),
-        on_error,
-        exclude_paths=config.effective_exclude_paths(),
-    ):
-        parent = _parent_path(entry.rel_path)
-        catalog.upsert_entry(
-            CatalogEntry(
-                path=entry.rel_path,
-                parent=parent,
-                is_dir=entry.is_dir,
-                size=entry.size,
-                mtime_ns=entry.mtime_ns,
-                ctime_ns=entry.ctime_ns,
+    for key, source in config.iter_sources():
+        root = source.source_dir.resolve()
+        root_stat = os.stat(root)
+        catalog.upsert_dir("", None, root_stat.st_mtime_ns, root_stat.st_ctime_ns, root=key)
+        for entry in scan_tree(
+            source.source_dir,
+            config.effective_excludes(source),
+            on_error,
+            exclude_paths=config.effective_exclude_paths(source),
+        ):
+            parent = _parent_path(entry.rel_path)
+            catalog.upsert_entry(
+                CatalogEntry(
+                    path=entry.rel_path,
+                    parent=parent,
+                    is_dir=entry.is_dir,
+                    size=entry.size,
+                    mtime_ns=entry.mtime_ns,
+                    ctime_ns=entry.ctime_ns,
+                ),
+                root=key,
             )
-        )
-        if entry.is_dir:
-            catalog.upsert_dir(entry.rel_path, parent, entry.mtime_ns, entry.ctime_ns)
+            if entry.is_dir:
+                catalog.upsert_dir(
+                    entry.rel_path,
+                    parent,
+                    entry.mtime_ns,
+                    entry.ctime_ns,
+                    root=key,
+                )
 
-    catalog.set_meta("source_dir", str(root))
-    catalog.set_meta("excludes", json.dumps(list(config.effective_excludes())))
-    catalog.set_meta(
-        "exclude_paths",
-        json.dumps(list(config.effective_exclude_paths())),
-    )
+    catalog.set_meta("sources", _expected_sources_json(config))
     catalog.set_meta("schema_version", SCHEMA_VERSION)
     return warnings[0]
 
@@ -143,15 +195,14 @@ def ensure_catalog(
 
     Returns (initialized, changed).
     """
-    expected_source = str(config.source_dir.resolve())
-    expected_excludes = json.dumps(list(config.effective_excludes()))
-    expected_exclude_paths = json.dumps(list(config.effective_exclude_paths()))
+    expected_sources = _expected_sources_json(config)
     initialized = (
         catalog.get_meta("schema_version") != SCHEMA_VERSION
-        or catalog.get_meta("source_dir") != expected_source
-        or catalog.get_meta("excludes") != expected_excludes
-        or catalog.get_meta("exclude_paths") != expected_exclude_paths
-        or catalog.get_dir("") is None
+        or catalog.get_meta("sources") != expected_sources
+        or any(
+            catalog.get_dir("", root=key) is None
+            for key, _source in config.iter_sources()
+        )
     )
     if initialized:
         with catalog.transaction():
@@ -167,22 +218,36 @@ def reconcile_tree(
     catalog: Catalog,
     config: Config,
     logger: logging.Logger,
-    watcher: InotifyWatcher | None = None,
+    watcher: WatcherInput = None,
     scanned: list[str] | None = None,
 ) -> bool:
     with catalog.transaction():
-        return _reconcile_dir(catalog, config, logger, "", watcher, scanned)
+        changed = False
+        for key, source in config.iter_sources():
+            changed |= _reconcile_dir(
+                catalog,
+                config,
+                key,
+                source,
+                logger,
+                "",
+                _watcher_for(watcher, key),
+                scanned,
+            )
+        return changed
 
 
 def _reconcile_dir(
     catalog: Catalog,
     config: Config,
+    source_key: str,
+    source: Source,
     logger: logging.Logger,
     rel_path: str,
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    actual = _actual_path(config, rel_path)
+    actual = _actual_path(source, rel_path)
     try:
         st = os.stat(actual, follow_symlinks=(rel_path == ""))
     except OSError as exc:
@@ -190,16 +255,16 @@ def _reconcile_dir(
         if rel_path:
             if watcher is not None:
                 watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path)
+            catalog.delete_subtree(rel_path, root=source_key)
             return True
-        catalog.clear()
+        catalog.clear_root(source_key)
         return True
 
     if not stat.S_ISDIR(st.st_mode):
         if rel_path:
             if watcher is not None:
                 watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path)
+            catalog.delete_subtree(rel_path, root=source_key)
             return True
         return False
 
@@ -217,27 +282,48 @@ def _reconcile_dir(
                 size=None,
                 mtime_ns=st.st_mtime_ns,
                 ctime_ns=st.st_ctime_ns,
-            )
+            ),
+            root=source_key,
         )
 
-    old = catalog.get_dir(rel_path)
+    old = catalog.get_dir(rel_path, root=source_key)
     scan = old is None or old.mtime_ns != st.st_mtime_ns or old.ctime_ns != st.st_ctime_ns
     if scan:
         scan_changed, child_dirs, _new_dirs = _scan_directory(
-            catalog, config, logger, rel_path, actual, st, watcher, scanned
+            catalog,
+            config,
+            source_key,
+            source,
+            logger,
+            rel_path,
+            actual,
+            st,
+            watcher,
+            scanned,
         )
         changed |= scan_changed
     else:
-        child_dirs = catalog.get_child_dirs(rel_path)
+        child_dirs = catalog.get_child_dirs(rel_path, root=source_key)
 
     for child in child_dirs:
-        changed |= _reconcile_dir(catalog, config, logger, child, watcher, scanned)
+        changed |= _reconcile_dir(
+            catalog,
+            config,
+            source_key,
+            source,
+            logger,
+            child,
+            watcher,
+            scanned,
+        )
     return changed
 
 
 def _scan_directory(
     catalog: Catalog,
     config: Config,
+    source_key: str,
+    source: Source,
     logger: logging.Logger,
     rel_path: str,
     actual: Path,
@@ -260,8 +346,8 @@ def _scan_directory(
         scanned.append(rel_path)
 
     current: dict[str, tuple[bool, os.stat_result]] = {}
-    normalized_exclude_paths = config.effective_exclude_paths()
-    excludes = config.effective_excludes()
+    normalized_exclude_paths = config.effective_exclude_paths(source)
+    excludes = config.effective_excludes(source)
     for entry in raw_entries:
         if _excluded(entry.name, excludes):
             continue
@@ -278,7 +364,7 @@ def _scan_directory(
             continue
         current[rel] = (is_dir, child_stat)
 
-    old_children = catalog.get_entries_by_parent(rel_path)
+    old_children = catalog.get_entries_by_parent(rel_path, root=source_key)
     changed = False
 
     for old_path in sorted(old_children):
@@ -288,9 +374,9 @@ def _scan_directory(
         if old_entry.is_dir:
             if watcher is not None:
                 watcher.remove_tree(old_path)
-            catalog.delete_subtree(old_path)
+            catalog.delete_subtree(old_path, root=source_key)
         else:
-            catalog.delete_entry(old_path)
+            catalog.delete_entry(old_path, root=source_key)
         changed = True
 
     child_dirs: list[str] = []
@@ -301,7 +387,7 @@ def _scan_directory(
         if old_entry is not None and old_entry.is_dir and not is_dir:
             if watcher is not None:
                 watcher.remove_tree(rel)
-            catalog.delete_subtree(rel)
+            catalog.delete_subtree(rel, root=source_key)
             old_entry = None
         elif old_entry is not None and not old_entry.is_dir and is_dir:
             old_entry = None
@@ -314,12 +400,12 @@ def _scan_directory(
             mtime_ns=child_stat.st_mtime_ns,
             ctime_ns=child_stat.st_ctime_ns,
         )
-        if catalog.upsert_entry(entry):
+        if catalog.upsert_entry(entry, root=source_key):
             changed = True
 
         if is_dir:
             child_dirs.append(rel)
-            dir_state = catalog.get_dir(rel)
+            dir_state = catalog.get_dir(rel, root=source_key)
             is_new = old_entry is None or dir_state is None or dir_state.mtime_ns == 0
             if watcher is not None:
                 if is_new:
@@ -328,12 +414,12 @@ def _scan_directory(
                 watcher.add_watch(rel)
             if is_new:
                 # Stub stats force a full scan of the new subtree next.
-                if catalog.upsert_dir(rel, rel_path, 0, 0):
+                if catalog.upsert_dir(rel, rel_path, 0, 0, root=source_key):
                     changed = True
                 new_dirs.append(rel)
 
     parent = _parent_path(rel_path) if rel_path else None
-    catalog.upsert_dir(rel_path, parent, dir_stat.st_mtime_ns, dir_stat.st_ctime_ns)
+    catalog.upsert_dir(rel_path, parent, dir_stat.st_mtime_ns, dir_stat.st_ctime_ns, root=source_key)
 
     return changed, child_dirs, new_dirs
 
@@ -345,21 +431,36 @@ def refresh_dir(
     rel_path: str,
     watcher: InotifyWatcher | None = None,
     scanned: list[str] | None = None,
+    *,
+    source: Source | None = None,
+    source_key: str | None = None,
 ) -> bool:
     """Refresh one directory after a namespace event."""
+    key, resolved_source = _resolve_source(config, source, source_key)
     with catalog.transaction():
-        return _refresh_dir(catalog, config, logger, rel_path, watcher, scanned)
+        return _refresh_dir(
+            catalog,
+            config,
+            key,
+            resolved_source,
+            logger,
+            rel_path,
+            watcher,
+            scanned,
+        )
 
 
 def _refresh_dir(
     catalog: Catalog,
     config: Config,
+    source_key: str,
+    source: Source,
     logger: logging.Logger,
     rel_path: str,
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    actual = _actual_path(config, rel_path)
+    actual = _actual_path(source, rel_path)
     try:
         st = os.stat(actual, follow_symlinks=(rel_path == ""))
     except OSError as exc:
@@ -367,16 +468,16 @@ def _refresh_dir(
         if rel_path:
             if watcher is not None:
                 watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path)
+            catalog.delete_subtree(rel_path, root=source_key)
             return True
-        catalog.clear()
+        catalog.clear_root(source_key)
         return True
 
     if not stat.S_ISDIR(st.st_mode):
         if rel_path:
             if watcher is not None:
                 watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path)
+            catalog.delete_subtree(rel_path, root=source_key)
             return True
         return False
 
@@ -393,15 +494,34 @@ def _refresh_dir(
                 size=None,
                 mtime_ns=st.st_mtime_ns,
                 ctime_ns=st.st_ctime_ns,
-            )
+            ),
+            root=source_key,
         )
 
     scan_changed, _child_dirs, new_dirs = _scan_directory(
-        catalog, config, logger, rel_path, actual, st, watcher, scanned
+        catalog,
+        config,
+        source_key,
+        source,
+        logger,
+        rel_path,
+        actual,
+        st,
+        watcher,
+        scanned,
     )
     changed |= scan_changed
     for child in new_dirs:
-        changed |= _reconcile_dir(catalog, config, logger, child, watcher, scanned)
+        changed |= _reconcile_dir(
+            catalog,
+            config,
+            source_key,
+            source,
+            logger,
+            child,
+            watcher,
+            scanned,
+        )
     return changed
 
 
@@ -412,11 +532,37 @@ def process_inotify_events(
     watcher: InotifyWatcher,
     events: list[InotifyEvent],
     scanned: list[str] | None = None,
+    *,
+    source: Source | None = None,
+    source_key: str | None = None,
 ) -> tuple[bool, bool]:
     """Apply inotify events to the catalog.
 
     Returns (changed, need_full_reconcile).
     """
+    key, resolved_source = _resolve_source(config, source, source_key)
+    return _process_source_events(
+        catalog,
+        config,
+        key,
+        resolved_source,
+        logger,
+        watcher,
+        events,
+        scanned,
+    )
+
+
+def _process_source_events(
+    catalog: Catalog,
+    config: Config,
+    source_key: str,
+    source: Source,
+    logger: logging.Logger,
+    watcher: InotifyWatcher,
+    events: list[InotifyEvent],
+    scanned: list[str] | None = None,
+) -> tuple[bool, bool]:
     dirty_parents: set[str] = set()
     need_reconcile = False
 
@@ -440,10 +586,29 @@ def process_inotify_events(
 
     changed = False
     if need_reconcile:
-        changed = reconcile_tree(catalog, config, logger, watcher, scanned)
+        with catalog.transaction():
+            changed = _reconcile_dir(
+                catalog,
+                config,
+                source_key,
+                source,
+                logger,
+                "",
+                watcher,
+                scanned,
+            )
     else:
         for parent in sorted(dirty_parents):
-            changed |= refresh_dir(catalog, config, logger, parent, watcher, scanned)
+            changed |= refresh_dir(
+                catalog,
+                config,
+                logger,
+                parent,
+                watcher,
+                scanned,
+                source=source,
+                source_key=source_key,
+            )
     return changed, need_reconcile
 
 
@@ -509,22 +674,56 @@ def run_incremental_once(
             catalog.close()
 
 
-def _start_watcher(catalog: Catalog, config: Config, logger: logging.Logger) -> InotifyWatcher | None:
-    try:
-        watcher = InotifyWatcher(config.source_dir.resolve(), logger)
-    except WatchError as exc:
-        logger.warning("inotify unavailable (%s); using periodic directory reconciliation", exc)
-        return None
+def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) -> dict[str, InotifyWatcher]:
+    watchers: dict[str, InotifyWatcher] = {}
+    for key, source in config.iter_sources():
+        try:
+            watcher = InotifyWatcher(source.source_dir.resolve(), logger)
+        except WatchError as exc:
+            logger.warning(
+                "inotify unavailable for %s (%s); using periodic directory reconciliation",
+                key,
+                exc,
+            )
+            continue
 
-    for rel_path in catalog.iter_dir_paths():
-        watcher.add_watch(rel_path)
+        for rel_path in catalog.iter_dir_paths(root=key):
+            watcher.add_watch(rel_path)
+            if watcher.broken:
+                break
         if watcher.broken:
-            break
-    if watcher.broken:
-        logger.warning("inotify watch limit/resource error; falling back to periodic directory reconciliation")
-        watcher.close()
-        return None
-    return watcher
+            logger.warning(
+                "inotify watch limit/resource error for %s; falling back to periodic directory reconciliation",
+                key,
+            )
+            watcher.close()
+            continue
+        watchers[key] = watcher
+    return watchers
+
+
+def _poll_watchers(
+    watchers: Mapping[str, InotifyWatcher],
+    timeout: float,
+) -> dict[str, list[InotifyEvent]]:
+    if not watchers:
+        return {}
+    fds = [w.fd for w in watchers.values() if w.fd >= 0 and not w.broken]
+    if not fds:
+        return {}
+    try:
+        ready, _, _ = select.select(fds, [], [], max(0.0, timeout))
+    except (OSError, ValueError):
+        ready = fds
+    ready_fds = set(ready)
+    events: dict[str, list[InotifyEvent]] = {}
+    for key, watcher in watchers.items():
+        if watcher.fd not in ready_fds:
+            continue
+        polled = watcher.poll(0.0)
+        if polled:
+            events[key] = polled
+    return events
 
 
 def run_incremental_daemon(
@@ -541,7 +740,7 @@ def run_incremental_daemon(
 
     with output_lock(output_dir / ".nas-file-indexer.lock"):
         catalog = Catalog(output_dir / config.catalog_name)
-        watcher: InotifyWatcher | None = None
+        watchers: dict[str, InotifyWatcher] = {}
         try:
             initialized, changed = ensure_catalog(catalog, config, log)
             dirty = initialized or changed or _outputs_missing(config)
@@ -557,26 +756,38 @@ def run_incremental_daemon(
                 )
                 dirty = False
 
-            watcher = _start_watcher(catalog, config, log)
-            if watcher is not None:
+            watchers = _start_watchers(catalog, config, log)
+            if watchers:
                 # Catch changes that happened while the watches were being installed.
                 try:
-                    if reconcile_tree(catalog, config, log, watcher):
+                    if reconcile_tree(catalog, config, log, watchers):
                         dirty = True
                 except Exception:
                     log.exception("initial watcher reconciliation failed")
-                if watcher.broken:
-                    watcher.close()
-                    watcher = None
-                    log.warning("inotify watcher became unavailable; using periodic reconciliation")
+                for key in [key for key, watcher in watchers.items() if watcher.broken]:
+                    log.warning(
+                        "inotify watcher became unavailable for %s; using periodic reconciliation",
+                        key,
+                    )
+                    watchers[key].close()
+                    del watchers[key]
+
+            source_pairs = config.iter_sources()
+            if not watchers:
+                watcher_label = "reconcile-only"
+            elif len(watchers) == len(source_pairs):
+                watcher_label = "inotify"
+            else:
+                watcher_label = f"inotify({len(watchers)}/{len(source_pairs)})"
             log.info(
                 "incremental daemon started: watcher=%s interval=%.0fs publish_delay=%.1fs entries=%d",
-                "inotify" if watcher is not None else "reconcile-only",
+                watcher_label,
                 config.interval_seconds,
                 config.publish_delay_seconds,
                 catalog.counts()[0],
             )
 
+            sources_by_key = dict(source_pairs)
             next_reconcile = time.monotonic() + config.interval_seconds
             publish_at = (
                 time.monotonic() + config.publish_delay_seconds
@@ -586,22 +797,36 @@ def run_incremental_daemon(
 
             while not stop.is_set():
                 now = time.monotonic()
-                if watcher is not None:
+                if watchers:
                     timeout = max(0.0, min(1.0, next_reconcile - now))
                     if dirty and publish_at is not None:
                         timeout = max(0.0, min(timeout, publish_at - now))
-                    events = watcher.poll(timeout)
-                    if events:
-                        changed, _ = process_inotify_events(catalog, config, log, watcher, events)
+                    events_by_key = _poll_watchers(watchers, timeout)
+                    for key, events in events_by_key.items():
+                        watcher = watchers.get(key)
+                        if watcher is None:
+                            continue
+                        changed, _ = _process_source_events(
+                            catalog,
+                            config,
+                            key,
+                            sources_by_key[key],
+                            log,
+                            watcher,
+                            events,
+                        )
                         if changed:
                             dirty = True
                             publish_at = time.monotonic() + config.publish_delay_seconds
-                        if watcher.broken:
-                            log.warning("inotify watcher stopped working; using periodic reconciliation")
-                            watcher.close()
-                            watcher = None
-                            if dirty and publish_at is None:
-                                publish_at = time.monotonic()
+                    for key in [key for key, watcher in watchers.items() if watcher.broken]:
+                        log.warning(
+                            "inotify watcher stopped working for %s; using periodic reconciliation",
+                            key,
+                        )
+                        watchers[key].close()
+                        del watchers[key]
+                    if not watchers and dirty and publish_at is None:
+                        publish_at = time.monotonic()
                 else:
                     now = time.monotonic()
                     remaining = max(0.0, next_reconcile - now)
@@ -615,7 +840,7 @@ def run_incremental_daemon(
                 now = time.monotonic()
                 if now >= next_reconcile:
                     try:
-                        changed = reconcile_tree(catalog, config, log, watcher)
+                        changed = reconcile_tree(catalog, config, log, watchers)
                     except Exception:
                         log.exception("periodic reconciliation failed")
                         changed = False
@@ -623,10 +848,13 @@ def run_incremental_daemon(
                     if changed:
                         dirty = True
                         publish_at = time.monotonic() + config.publish_delay_seconds
-                    if watcher is not None and watcher.broken:
-                        log.warning("inotify watcher stopped working; using periodic reconciliation")
-                        watcher.close()
-                        watcher = None
+                    for key in [key for key, watcher in watchers.items() if watcher.broken]:
+                        log.warning(
+                            "inotify watcher stopped working for %s; using periodic reconciliation",
+                            key,
+                        )
+                        watchers[key].close()
+                        del watchers[key]
 
                 if dirty and publish_at is not None and time.monotonic() >= publish_at:
                     try:
@@ -657,6 +885,6 @@ def run_incremental_daemon(
                 except Exception:
                     log.exception("final publish failed")
         finally:
-            if watcher is not None:
+            for watcher in watchers.values():
                 watcher.close()
             catalog.close()

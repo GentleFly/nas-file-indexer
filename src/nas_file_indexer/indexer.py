@@ -13,12 +13,20 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from . import efu, plocate
-from .config import Config
+from .config import Config, Source
 from .scanner import TreeEntry, scan_tree
 
 
 class AlreadyRunningError(RuntimeError):
     """Raised when another indexer process holds the output lock."""
+
+
+@dataclass(frozen=True)
+class SourcedEntry:
+    """A scanned or catalog entry paired with its source configuration."""
+
+    source: Source
+    entry: TreeEntry
 
 
 @dataclass(frozen=True)
@@ -64,12 +72,17 @@ def _chmod_or_warn(path: Path, logger: logging.Logger) -> None:
 
 def publish_indexes(
     config: Config,
-    entries: Iterable[TreeEntry],
+    entries: Iterable[TreeEntry | SourcedEntry],
     logger: logging.Logger,
     *,
     efu_filename_only: bool = False,
 ) -> PublishResult:
-    """Write the given entries to plocate.db and files.efu atomically."""
+    """Write the given entries to plocate.db and files.efu atomically.
+
+    Plain ``TreeEntry`` items are assigned to the first configured source.
+    Multi-source callers pass ``SourcedEntry`` so each tree keeps its own
+    client-facing path prefixes.
+    """
     output_dir = config.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     temp_dir = Path(tempfile.mkdtemp(prefix=".nas-file-indexer-", dir=output_dir))
@@ -77,14 +90,11 @@ def publish_indexes(
         list_path = temp_dir / "plocate.list"
         db_path = temp_dir / config.plocate_name
         efu_path: Path | None = temp_dir / config.efu_name if config.efu_enabled else None
+        default_source = config.get_sources()[0]
 
         entry_count = 0
         directories = 0
         files = 0
-        if config.efu_relative:
-            efu_prefix = config.efu_relative_prefix.strip().replace("/", "\\")
-        else:
-            efu_prefix = config.efu_prefix
 
         efu_stream = None
         efu_csv = None
@@ -98,16 +108,26 @@ def publish_indexes(
 
         try:
             with list_path.open("w", encoding="utf-8", newline="\n") as list_stream:
-                for entry in entries:
+                for item in entries:
+                    if isinstance(item, SourcedEntry):
+                        source = item.source
+                        entry = item.entry
+                    else:
+                        source = default_source
+                        entry = item
                     entry_count += 1
                     if entry.is_dir:
                         directories += 1
                     else:
                         files += 1
                     list_stream.write(
-                        plocate.format_plocate_path(config.plocate_prefix, entry.rel_path) + "\n"
+                        plocate.format_plocate_path(source.plocate_prefix, entry.rel_path) + "\n"
                     )
                     if efu_csv is not None:
+                        if source.efu_relative:
+                            efu_prefix = source.efu_relative_prefix.strip().replace("/", "\\")
+                        else:
+                            efu_prefix = source.efu_prefix
                         if efu_filename_only:
                             efu_csv.writerow([efu.format_efu_path(efu_prefix, entry.rel_path, entry.is_dir)])
                         else:
@@ -139,7 +159,7 @@ def publish_indexes(
 
 
 def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
-    """Scan the source tree and atomically publish the configured indexes."""
+    """Scan the source tree(s) and atomically publish the configured indexes."""
     log = logger or logging.getLogger("nas_file_indexer")
     config.validate()
 
@@ -157,14 +177,19 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
             location = exc.filename or "unknown path"
             log.warning("skipping %s: %s", location, exc.strerror or exc)
 
+        def scan_sources() -> Iterator[SourcedEntry]:
+            for source in config.get_sources():
+                for entry in scan_tree(
+                    source.source_dir,
+                    config.effective_excludes(source),
+                    on_error,
+                    exclude_paths=config.effective_exclude_paths(source),
+                ):
+                    yield SourcedEntry(source, entry)
+
         result = publish_indexes(
             config,
-            scan_tree(
-                config.source_dir,
-                config.effective_excludes(),
-                on_error,
-                exclude_paths=config.effective_exclude_paths(),
-            ),
+            scan_sources(),
             log,
             efu_filename_only=False,
         )

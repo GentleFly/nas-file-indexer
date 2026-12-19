@@ -10,7 +10,11 @@
 
 ## Key Conventions
 
-- Runtime code uses only the Python standard library; `plocate-build` is the only external binary requirement.
+- Runtime code uses only the Python standard library (Python 3.11+ for `tomllib`); `plocate-build` is the only external binary requirement.
+- Multi-source config is a TOML file (`--config`/`CONFIG_FILE`) with an array of `[[sources]]` tables; each source has its own `source`, `plocate_prefix`, `efu_prefix`/relative settings, `excludes`, and `exclude_paths`. Legacy single-source CLI/env behavior is preserved; mixing config files with legacy config flags/env or `--root` with legacy per-source flags/env must fail explicitly.
+- Optional repeated `--root KEY=VALUE,...` provides ad hoc multi-source CLI configuration; list values use `;` separators.
+- Multi-source runs publish one combined `plocate.db` and `files.efu`; the SQLite catalog namespaces rows by source key.
+- Keep `config.example.toml`, `README.md`, and `compose.example.yml` in sync with configuration options.
 - Full-scan and incremental modes share `publish_indexes()` in `src/nas_file_indexer/indexer.py`; keep output publication atomic via temporary files and `os.replace`.
 - Incremental mode stores state in `OUTPUT_DIR/catalog.sqlite3`; catalog changes must be tested with `pytest` using `tmp_path`, never real NAS paths.
 - In incremental mode EFU contains only `Filename`; full-scan mode keeps `Filename,Size,Date Modified`.

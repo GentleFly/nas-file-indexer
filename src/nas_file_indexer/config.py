@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import os
 import re
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Iterable, Mapping
 
 DEFAULT_EXCLUDES = (".git", ".hg", ".svn")
 DEFAULT_EFU_PREFIX = r"\\server\share"
+DEFAULT_OUTPUT_DIR = "/index"
 
 
 class ConfigError(ValueError):
     """Invalid indexer configuration."""
 
 
-def normalize_exclude_paths(paths: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    """Validate and normalize paths relative to SOURCE_DIR."""
+def normalize_exclude_paths(paths: Iterable[str]) -> tuple[str, ...]:
+    """Validate and normalize paths relative to a source root."""
     result: list[str] = []
     seen: set[str] = set()
     for raw in paths:
@@ -24,7 +27,7 @@ def normalize_exclude_paths(paths: tuple[str, ...] | list[str]) -> tuple[str, ..
         if not text:
             continue
         if text.startswith("/"):
-            raise ConfigError(f"exclude path must be relative to SOURCE_DIR, got {text!r}")
+            raise ConfigError(f"exclude path must be relative to the source root, got {text!r}")
         parts = text.split("/")
         if any(part in {".", ".."} for part in parts):
             raise ConfigError(f"exclude path must not contain '.' or '..': {text!r}")
@@ -46,7 +49,7 @@ def is_path_excluded(rel_path: str, exclude_paths: tuple[str, ...]) -> bool:
     return False
 
 
-def parse_duration(value: str) -> float:
+def parse_duration(value: object) -> float:
     """Parse a duration such as 30m, 6h, 24h or 1d into seconds."""
     text = str(value).strip().lower()
     match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhd]?)", text)
@@ -61,6 +64,34 @@ def parse_duration(value: str) -> float:
     if seconds <= 0:
         raise ConfigError("interval must be greater than zero")
     return seconds
+
+
+@dataclass(frozen=True)
+class Source:
+    """One directory tree with its own client-facing path prefixes and filters."""
+
+    source_dir: Path
+    plocate_prefix: str
+    efu_prefix: str = DEFAULT_EFU_PREFIX
+    efu_relative: bool = False
+    efu_relative_prefix: str = ""
+    excludes: tuple[str, ...] = DEFAULT_EXCLUDES
+    exclude_paths: tuple[str, ...] = ()
+    name: str = ""
+
+
+def _normalize_source_excludes(values: Iterable[str] | None, label: str) -> tuple[str, ...]:
+    if values is None:
+        return DEFAULT_EXCLUDES
+    result: list[str] = []
+    for raw in values:
+        if not isinstance(raw, str):
+            raise ConfigError(f"{label} must contain only strings")
+        text = raw.strip()
+        if not text:
+            raise ConfigError(f"{label} must not contain empty patterns")
+        result.append(text)
+    return tuple(result)
 
 
 @dataclass(frozen=True)
@@ -81,37 +112,101 @@ class Config:
     incremental: bool = False
     catalog_name: str = "catalog.sqlite3"
     publish_delay_seconds: float = 5.0
+    sources: tuple[Source, ...] = ()
+
+    def get_sources(self) -> tuple[Source, ...]:
+        """Return configured sources, deriving one source from legacy fields."""
+        if self.sources:
+            return tuple(self.sources)
+        return (
+            Source(
+                source_dir=self.source_dir,
+                plocate_prefix=self.plocate_prefix,
+                efu_prefix=self.efu_prefix,
+                efu_relative=self.efu_relative,
+                efu_relative_prefix=self.efu_relative_prefix,
+                excludes=tuple(self.excludes),
+                exclude_paths=tuple(self.exclude_paths),
+            ),
+        )
+
+    def iter_sources(self) -> tuple[tuple[str, Source], ...]:
+        """Return (stable catalog key, source) pairs."""
+        result: list[tuple[str, Source]] = []
+        if self.sources:
+            for index, source in enumerate(self.sources, 1):
+                name = source.name.strip()
+                key = name or f"source-{index}"
+                result.append((key, source))
+        else:
+            result.append(("default", self.get_sources()[0]))
+        return tuple(result)
 
     def validate(self) -> None:
-        source = self.source_dir.resolve()
-        if not source.is_dir():
-            raise ConfigError(f"source directory does not exist or is not a directory: {self.source_dir}")
+        sources = self.get_sources()
+        if not sources:
+            raise ConfigError("at least one source must be configured")
 
-        normalized_exclude_paths = normalize_exclude_paths(self.exclude_paths)
+        keys: list[str] = []
+        if self.sources:
+            for index, source in enumerate(sources, 1):
+                if source.name and source.name != source.name.strip():
+                    raise ConfigError(f"source name must not have surrounding whitespace: {source.name!r}")
+                if source.name and not source.name.strip():
+                    raise ConfigError("source name must not be empty")
+                key = source.name.strip() or f"source-{index}"
+                if key in keys:
+                    raise ConfigError(f"duplicate source name: {key!r}")
+                keys.append(key)
+        else:
+            keys.append("default")
+
+        validated_exclude_paths: dict[str, tuple[str, ...]] = {}
+        for source, key in zip(sources, keys):
+            label = f"source {key!r}"
+            source_root = source.source_dir.resolve()
+            if not source_root.is_dir():
+                raise ConfigError(
+                    f"source directory for {label} does not exist or is not a directory: "
+                    f"{source.source_dir}"
+                )
+
+            if not source.plocate_prefix.strip():
+                raise ConfigError(f"PLOCATE_PREFIX must not be empty for {label}")
+            if self.efu_enabled and not source.efu_relative and not source.efu_prefix.strip():
+                raise ConfigError(
+                    f"EFU_PREFIX must not be empty for {label} when EFU output is enabled "
+                    "and EFU_RELATIVE is false"
+                )
+
+            relative_prefix = source.efu_relative_prefix.strip()
+            if relative_prefix:
+                if not source.efu_relative:
+                    raise ConfigError(
+                        f"EFU_RELATIVE_PREFIX requires EFU_RELATIVE=true for {label}"
+                    )
+                if relative_prefix.startswith(("/", "\\")) or ":" in relative_prefix:
+                    raise ConfigError(
+                        f"EFU_RELATIVE_PREFIX must be a relative Windows path for {label}, "
+                        f"got {source.efu_relative_prefix!r}"
+                    )
+
+            normalized_exclude_paths = normalize_exclude_paths(source.exclude_paths)
+            validated_exclude_paths[key] = normalized_exclude_paths
 
         output = self.output_dir.resolve()
-        if output.is_relative_to(source) and output != source:
-            rel_output = output.relative_to(source).as_posix()
-            if not is_path_excluded(rel_output, normalized_exclude_paths):
-                raise ConfigError(
-                    f"output directory {self.output_dir} is inside source directory "
-                    f"{self.source_dir}; add {rel_output!r} to EXCLUDE_PATHS to allow it"
-                )
         if self.output_dir.exists() and not self.output_dir.is_dir():
             raise ConfigError(f"output path exists and is not a directory: {self.output_dir}")
+        for source, key in zip(sources, keys):
+            source_root = source.source_dir.resolve()
+            if output.is_relative_to(source_root) and output != source_root:
+                rel_output = output.relative_to(source_root).as_posix()
+                if not is_path_excluded(rel_output, validated_exclude_paths[key]):
+                    raise ConfigError(
+                        f"output directory {self.output_dir} is inside source directory "
+                        f"{source.source_dir}; add {rel_output!r} to EXCLUDE_PATHS to allow it"
+                    )
 
-        if not self.plocate_prefix.strip():
-            raise ConfigError("PLOCATE_PREFIX must not be empty")
-        if self.efu_enabled and not self.efu_relative and not self.efu_prefix.strip():
-            raise ConfigError("EFU_PREFIX must not be empty when EFU output is enabled and EFU_RELATIVE is false")
-        relative_prefix = self.efu_relative_prefix.strip()
-        if relative_prefix:
-            if not self.efu_relative:
-                raise ConfigError("EFU_RELATIVE_PREFIX requires EFU_RELATIVE=true")
-            if relative_prefix.startswith(("/", "\\")) or ":" in relative_prefix:
-                raise ConfigError(
-                    f"EFU_RELATIVE_PREFIX must be a relative Windows path, got {self.efu_relative_prefix!r}"
-                )
         if self.interval_seconds <= 0:
             raise ConfigError("interval must be greater than zero")
         if self.publish_delay_seconds <= 0:
@@ -131,21 +226,23 @@ class Config:
         if self.catalog_name in {self.plocate_name, self.efu_name}:
             raise ConfigError("CATALOG_NAME must differ from output file names")
 
-    def output_is_source_root(self) -> bool:
-        """Return True when SOURCE_DIR and OUTPUT_DIR point to the same directory."""
+    def output_is_source_root(self, source: Source | None = None) -> bool:
+        """Return True when a source root and OUTPUT_DIR point to the same directory."""
+        selected = source or self.get_sources()[0]
         try:
-            if self.source_dir.resolve() == self.output_dir.resolve():
+            if selected.source_dir.resolve() == self.output_dir.resolve():
                 return True
-            if self.source_dir.exists() and self.output_dir.exists():
-                return os.path.samefile(self.source_dir, self.output_dir)
+            if selected.source_dir.exists() and self.output_dir.exists():
+                return os.path.samefile(selected.source_dir, self.output_dir)
         except OSError:
             return False
         return False
 
-    def effective_exclude_paths(self) -> tuple[str, ...]:
-        """Return configured exclude paths plus tool artifacts when outputs live in source root."""
-        paths = list(normalize_exclude_paths(self.exclude_paths))
-        if self.output_is_source_root():
+    def effective_exclude_paths(self, source: Source | None = None) -> tuple[str, ...]:
+        """Return configured exclude paths plus tool artifacts when output is in source root."""
+        selected = source or self.get_sources()[0]
+        paths = list(normalize_exclude_paths(selected.exclude_paths))
+        if self.output_is_source_root(selected):
             artifacts = [
                 self.plocate_name,
                 self.catalog_name,
@@ -161,7 +258,257 @@ class Config:
                     paths.append(name)
         return tuple(paths)
 
-    def effective_excludes(self) -> tuple[str, ...]:
-        if self.output_is_source_root():
-            return tuple(self.excludes) + (".nas-file-indexer-*",)
-        return tuple(self.excludes)
+    def effective_excludes(self, source: Source | None = None) -> tuple[str, ...]:
+        selected = source or self.get_sources()[0]
+        if self.output_is_source_root(selected):
+            return tuple(selected.excludes) + (".nas-file-indexer-*",)
+        return tuple(selected.excludes)
+
+
+_TOML_TOP_LEVEL_KEYS = {
+    "output_dir",
+    "efu_enabled",
+    "plocate_name",
+    "efu_name",
+    "plocate_build",
+    "incremental",
+    "interval",
+    "publish_delay",
+    "catalog_name",
+    "sources",
+}
+_TOML_SOURCE_KEYS = {
+    "name",
+    "source",
+    "plocate_prefix",
+    "efu_prefix",
+    "efu_relative",
+    "efu_relative_prefix",
+    "excludes",
+    "exclude_paths",
+}
+
+
+def _toml_string(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{label} must be a string")
+    return value
+
+
+def _toml_bool(value: Any, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{label} must be true or false")
+    return value
+
+
+def _toml_string_list(value: Any, label: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"{label} must be an array of strings")
+    return tuple(value)
+
+
+def _toml_duration(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ConfigError(f"{label} must be a duration string (e.g. \"30m\", \"24h\") or number of seconds")
+    try:
+        return parse_duration(value)
+    except ConfigError as exc:
+        raise ConfigError(f"{label}: {exc}") from exc
+
+
+def _check_unknown_keys(mapping: Mapping[str, Any], allowed: set[str], label: str) -> None:
+    unknown = sorted(set(mapping) - allowed)
+    if unknown:
+        raise ConfigError(f"unknown key(s) in {label}: {', '.join(unknown)}")
+
+
+def load_config_file(path: str | os.PathLike[str]) -> Config:
+    """Load a TOML configuration file with one or more ``[[sources]]`` tables."""
+    config_path = Path(path)
+    try:
+        with config_path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {config_path}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"invalid TOML in {config_path}: {exc}") from exc
+
+    _check_unknown_keys(data, _TOML_TOP_LEVEL_KEYS, "config file")
+
+    raw_sources = data.get("sources")
+    if not isinstance(raw_sources, list) or not raw_sources:
+        raise ConfigError(
+            "config file must contain at least one [[sources]] table"
+        )
+
+    output_value = data.get("output_dir", DEFAULT_OUTPUT_DIR)
+    output_dir = Path(_toml_string(output_value, "output_dir"))
+    efu_enabled = _toml_bool(data.get("efu_enabled", True), "efu_enabled")
+    plocate_name = _toml_string(data.get("plocate_name", "plocate.db"), "plocate_name")
+    efu_name = _toml_string(data.get("efu_name", "files.efu"), "efu_name")
+    catalog_name = _toml_string(data.get("catalog_name", "catalog.sqlite3"), "catalog_name")
+    plocate_build = _toml_string(data.get("plocate_build", "plocate-build"), "plocate_build")
+    incremental = _toml_bool(data.get("incremental", False), "incremental")
+    interval_seconds = _toml_duration(data.get("interval", "24h"), "interval")
+    publish_delay_seconds = _toml_duration(data.get("publish_delay", "5s"), "publish_delay")
+
+    sources: list[Source] = []
+    for index, raw in enumerate(raw_sources, 1):
+        label = f"[[sources]] #{index}"
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{label} must be a TOML table")
+        _check_unknown_keys(raw, _TOML_SOURCE_KEYS, label)
+        if "source" not in raw:
+            raise ConfigError(f"{label} is missing required key 'source'")
+        source_text = _toml_string(raw["source"], f"{label}.source")
+        if not source_text.strip():
+            raise ConfigError(f"{label}.source must not be empty")
+        name = _toml_string(raw.get("name", ""), f"{label}.name")
+        plocate_prefix = _toml_string(
+            raw.get("plocate_prefix", source_text),
+            f"{label}.plocate_prefix",
+        )
+        efu_prefix = _toml_string(
+            raw.get("efu_prefix", DEFAULT_EFU_PREFIX),
+            f"{label}.efu_prefix",
+        )
+        efu_relative = _toml_bool(raw.get("efu_relative", False), f"{label}.efu_relative")
+        efu_relative_prefix = _toml_string(
+            raw.get("efu_relative_prefix", ""),
+            f"{label}.efu_relative_prefix",
+        )
+        excludes = _normalize_source_excludes(
+            _toml_string_list(raw.get("excludes", list(DEFAULT_EXCLUDES)), f"{label}.excludes"),
+            f"{label}.excludes",
+        )
+        exclude_paths = _toml_string_list(
+            raw.get("exclude_paths", []),
+            f"{label}.exclude_paths",
+        )
+        sources.append(
+            Source(
+                source_dir=Path(source_text),
+                plocate_prefix=plocate_prefix,
+                efu_prefix=efu_prefix,
+                efu_relative=efu_relative,
+                efu_relative_prefix=efu_relative_prefix,
+                excludes=excludes,
+                exclude_paths=exclude_paths,
+                name=name,
+            )
+        )
+
+    first = sources[0]
+    config = Config(
+        source_dir=first.source_dir,
+        output_dir=output_dir,
+        plocate_prefix=first.plocate_prefix,
+        efu_enabled=efu_enabled,
+        efu_prefix=first.efu_prefix,
+        efu_relative=first.efu_relative,
+        efu_relative_prefix=first.efu_relative_prefix,
+        excludes=first.excludes,
+        exclude_paths=first.exclude_paths,
+        interval_seconds=interval_seconds,
+        plocate_name=plocate_name,
+        efu_name=efu_name,
+        plocate_build=plocate_build,
+        incremental=incremental,
+        catalog_name=catalog_name,
+        publish_delay_seconds=publish_delay_seconds,
+        sources=tuple(sources),
+    )
+    config.validate()
+    return config
+
+
+def _parse_cli_bool(value: str, label: str) -> bool:
+    text = value.strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{label} must be true or false, got {value!r}")
+
+
+def _split_cli_list(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(";") if part.strip())
+
+
+def parse_root_specs(specs: list[str] | tuple[str, ...]) -> tuple[Source, ...]:
+    """Parse repeated ``--root KEY=VALUE,...`` options into sources.
+
+    List values for ``excludes`` and ``exclude_paths`` use ``;`` as separator.
+    """
+    if not specs:
+        raise ConfigError("at least one --root must be provided")
+    allowed = {
+        "name",
+        "source",
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    }
+    sources: list[Source] = []
+    for index, spec in enumerate(specs, 1):
+        label = f"--root #{index}"
+        if not spec.strip():
+            raise ConfigError(f"{label} must not be empty")
+        values: dict[str, str] = {}
+        for item in spec.split(","):
+            if not item.strip():
+                raise ConfigError(f"{label} contains an empty component")
+            if "=" not in item:
+                raise ConfigError(f"{label} component must be KEY=VALUE, got {item!r}")
+            raw_key, raw_value = item.split("=", 1)
+            key = raw_key.strip()
+            if not key:
+                raise ConfigError(f"{label} contains an empty key")
+            if key not in allowed:
+                raise ConfigError(
+                    f"{label} has unknown key {key!r}; allowed keys: {', '.join(sorted(allowed))}"
+                )
+            if key in values:
+                raise ConfigError(f"{label} repeats key {key!r}")
+            values[key] = raw_value.strip()
+
+        if "source" not in values or not values["source"]:
+            raise ConfigError(f"{label} requires source=...")
+        source_text = values["source"]
+        name = values.get("name", "")
+        plocate_prefix = values.get("plocate_prefix", source_text)
+        efu_prefix = values.get("efu_prefix", DEFAULT_EFU_PREFIX)
+        efu_relative = (
+            _parse_cli_bool(values["efu_relative"], f"{label} efu_relative")
+            if "efu_relative" in values
+            else False
+        )
+        efu_relative_prefix = values.get("efu_relative_prefix", "")
+        if "excludes" in values:
+            excludes = _normalize_source_excludes(
+                _split_cli_list(values["excludes"]),
+                f"{label} excludes",
+            )
+        else:
+            excludes = DEFAULT_EXCLUDES
+        exclude_paths = (
+            _split_cli_list(values["exclude_paths"])
+            if "exclude_paths" in values
+            else ()
+        )
+        sources.append(
+            Source(
+                source_dir=Path(source_text),
+                plocate_prefix=plocate_prefix,
+                efu_prefix=efu_prefix,
+                efu_relative=efu_relative,
+                efu_relative_prefix=efu_relative_prefix,
+                excludes=excludes,
+                exclude_paths=exclude_paths,
+                name=name,
+            )
+        )
+    return tuple(sources)
