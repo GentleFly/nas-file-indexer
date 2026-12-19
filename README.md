@@ -1,5 +1,7 @@
 # nas-file-indexer
 
+<img src="assets/icon.png" alt="nas-file-indexer icon" width="128">
+
 [![Build and publish container](https://github.com/GentleFly/nas-file-indexer/actions/workflows/docker.yml/badge.svg)](https://github.com/GentleFly/nas-file-indexer/actions/workflows/docker.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
