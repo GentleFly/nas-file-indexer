@@ -57,7 +57,7 @@ def scan_tree(
         if on_error is not None:
             on_error(exc)
 
-    def walk(directory: Path, prefix: str) -> Iterator[TreeEntry]:
+    def open_directory(directory: Path, prefix: str) -> list[object] | None:
         try:
             with os.scandir(directory) as iterator:
                 entries = sorted(iterator, key=lambda item: item.name)
@@ -65,47 +65,59 @@ def scan_tree(
             if exc.filename is None:
                 exc.filename = str(directory)
             report(exc)
-            return
+            return None
+        return [entries, prefix, 0]
 
-        for entry in entries:
-            reason = invalid_path_reason(entry.name)
-            if reason:
-                report(OSError(errno.EILSEQ, reason, str(Path(entry.path))))
+    root_frame = open_directory(root, "")
+    if root_frame is None:
+        return
+    stack = [root_frame]
+    while stack:
+        frame = stack[-1]
+        entries, prefix, index = frame
+        if index >= len(entries):
+            stack.pop()
+            continue
+        entry = entries[index]
+        frame[2] = index + 1
+        reason = invalid_path_reason(entry.name)
+        if reason:
+            report(OSError(errno.EILSEQ, reason, str(Path(entry.path))))
+            continue
+        if excluded(entry.name):
+            continue
+        rel_path = f"{prefix}/{entry.name}" if prefix else entry.name
+        if is_path_excluded(rel_path, exclude_paths):
+            continue
+        try:
+            if entry.is_symlink():
                 continue
-            if excluded(entry.name):
-                continue
-            rel_path = f"{prefix}/{entry.name}" if prefix else entry.name
-            if is_path_excluded(rel_path, exclude_paths):
-                continue
-            try:
-                if entry.is_symlink():
-                    continue
-                stat_result = entry.stat(follow_symlinks=False)
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError as exc:
-                report(exc)
-                continue
+            stat_result = entry.stat(follow_symlinks=False)
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError as exc:
+            report(exc)
+            continue
 
-            if is_dir:
-                yield TreeEntry(
-                    rel_path,
-                    True,
-                    None,
-                    stat_result.st_mtime_ns,
-                    stat_result.st_ctime_ns,
-                    stat_result.st_ino,
-                    stat_result.st_dev,
-                )
-                yield from walk(Path(entry.path), rel_path)
-            else:
-                yield TreeEntry(
-                    rel_path,
-                    False,
-                    stat_result.st_size,
-                    stat_result.st_mtime_ns,
-                    stat_result.st_ctime_ns,
-                    stat_result.st_ino,
-                    stat_result.st_dev,
-                )
-
-    yield from walk(root, "")
+        if is_dir:
+            yield TreeEntry(
+                rel_path,
+                True,
+                None,
+                stat_result.st_mtime_ns,
+                stat_result.st_ctime_ns,
+                stat_result.st_ino,
+                stat_result.st_dev,
+            )
+            child_frame = open_directory(Path(entry.path), rel_path)
+            if child_frame is not None:
+                stack.append(child_frame)
+        else:
+            yield TreeEntry(
+                rel_path,
+                False,
+                stat_result.st_size,
+                stat_result.st_mtime_ns,
+                stat_result.st_ctime_ns,
+                stat_result.st_ino,
+                stat_result.st_dev,
+            )

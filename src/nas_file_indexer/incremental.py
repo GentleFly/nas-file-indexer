@@ -32,6 +32,7 @@ from .watcher import (
     InotifyEvent,
     InotifyWatcher,
     WatchError,
+    inotify_watch_limit,
 )
 
 SCHEMA_VERSION = "3"
@@ -382,102 +383,98 @@ def _reconcile_dir(
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    try:
-        actual = _actual_path(source, rel_path)
-    except ValueError as exc:
-        logger.warning("removing unsafe catalog path %r: %s", rel_path, exc)
-        catalog.delete_subtree(rel_path, root=source_key)
-        return True
-    try:
-        st = os.stat(actual, follow_symlinks=(rel_path == ""))
-    except OSError as exc:
-        logger.warning("cannot stat %s: %s", actual, exc)
-        if rel_path and exc.errno in (errno.ENOENT, errno.ENOTDIR):
-            if watcher is not None:
-                watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path, root=source_key)
-            return True
-        old_state = catalog.get_dir(rel_path, root=source_key)
-        if old_state is not None:
-            catalog.upsert_dir(
-                rel_path,
-                old_state.parent,
-                0,
-                0,
-                inode=old_state.inode,
-                device=old_state.device,
+    changed = False
+    pending = [rel_path]
+    while pending:
+        current = pending.pop()
+        try:
+            actual = _actual_path(source, current)
+        except ValueError as exc:
+            logger.warning("removing unsafe catalog path %r: %s", current, exc)
+            catalog.delete_subtree(current, root=source_key)
+            changed = True
+            continue
+        try:
+            st = os.stat(actual, follow_symlinks=(current == ""))
+        except OSError as exc:
+            logger.warning("cannot stat %s: %s", actual, exc)
+            if current and exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                if watcher is not None:
+                    watcher.remove_tree(current)
+                catalog.delete_subtree(current, root=source_key)
+                changed = True
+                continue
+            old_state = catalog.get_dir(current, root=source_key)
+            if old_state is not None:
+                catalog.upsert_dir(
+                    current,
+                    old_state.parent,
+                    0,
+                    0,
+                    inode=old_state.inode,
+                    device=old_state.device,
+                    root=source_key,
+                )
+            continue
+
+        if not stat.S_ISDIR(st.st_mode):
+            if current:
+                if watcher is not None:
+                    watcher.remove_tree(current)
+                catalog.delete_subtree(current, root=source_key)
+                changed = True
+            continue
+
+        old = catalog.get_dir(current, root=source_key)
+        if watcher is not None:
+            if old is not None and (old.inode != st.st_ino or old.device != st.st_dev):
+                watcher.remove_tree(current)
+                watcher.remove_watch(current)
+            watcher.add_watch(current)
+
+        parent = _parent_path(current) if current else None
+        if current:
+            old_entry = catalog.get_entry(current, root=source_key)
+            catalog.upsert_entry(
+                CatalogEntry(
+                    path=current,
+                    parent=parent or "",
+                    is_dir=True,
+                    size=None,
+                    mtime_ns=st.st_mtime_ns,
+                    ctime_ns=st.st_ctime_ns,
+                ),
                 root=source_key,
             )
-        return False
+            if old_entry is None or not old_entry.is_dir:
+                changed = True
 
-    if not stat.S_ISDIR(st.st_mode):
-        if rel_path:
-            if watcher is not None:
-                watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path, root=source_key)
-            return True
-        return False
-
-    old = catalog.get_dir(rel_path, root=source_key)
-    if watcher is not None:
-        if old is not None and (old.inode != st.st_ino or old.device != st.st_dev):
-            watcher.remove_tree(rel_path)
-            watcher.remove_watch(rel_path)
-        watcher.add_watch(rel_path)
-
-    parent = _parent_path(rel_path) if rel_path else None
-    changed = False
-    if rel_path:
-        old_entry = catalog.get_entry(rel_path, root=source_key)
-        catalog.upsert_entry(
-            CatalogEntry(
-                path=rel_path,
-                parent=parent or "",
-                is_dir=True,
-                size=None,
-                mtime_ns=st.st_mtime_ns,
-                ctime_ns=st.st_ctime_ns,
-            ),
-            root=source_key,
+        scan = (
+            old is None
+            or old.mtime_ns != st.st_mtime_ns
+            or old.ctime_ns != st.st_ctime_ns
+            or old.inode != st.st_ino
+            or old.device != st.st_dev
         )
-        if old_entry is None or not old_entry.is_dir:
-            changed = True
+        if scan:
+            scan_changed, child_dirs, _new_dirs = _scan_directory(
+                catalog,
+                config,
+                source_key,
+                source,
+                logger,
+                current,
+                actual,
+                st,
+                watcher,
+                scanned,
+            )
+            changed |= scan_changed
+        else:
+            child_dirs = catalog.get_child_dirs(current, root=source_key)
 
-    scan = (
-        old is None
-        or old.mtime_ns != st.st_mtime_ns
-        or old.ctime_ns != st.st_ctime_ns
-        or old.inode != st.st_ino
-        or old.device != st.st_dev
-    )
-    if scan:
-        scan_changed, child_dirs, _new_dirs = _scan_directory(
-            catalog,
-            config,
-            source_key,
-            source,
-            logger,
-            rel_path,
-            actual,
-            st,
-            watcher,
-            scanned,
-        )
-        changed |= scan_changed
-    else:
-        child_dirs = catalog.get_child_dirs(rel_path, root=source_key)
-
-    for child in child_dirs:
-        changed |= _reconcile_dir(
-            catalog,
-            config,
-            source_key,
-            source,
-            logger,
-            child,
-            watcher,
-            scanned,
-        )
+        for child in reversed(child_dirs):
+            pending.append(child)
     return changed
 
 
@@ -929,13 +926,87 @@ def run_incremental_once(
             catalog.close()
 
 
+def _allocate_watch_budgets(counts: Mapping[str, int], limit: int) -> dict[str, int]:
+    """Distribute a global inotify watch budget across sources."""
+    budgets = {key: 0 for key in counts}
+    active = {key: count for key, count in sorted(counts.items()) if count > 0}
+    if limit <= 0 or not active:
+        return budgets
+    total = sum(active.values())
+    if total <= limit:
+        budgets.update(active)
+        return budgets
+    keys = sorted(active)
+    if limit < len(keys):
+        for key in sorted(keys, key=lambda key: (-active[key], key))[:limit]:
+            budgets[key] = 1
+        return budgets
+    for key in keys:
+        budgets[key] = 1
+    remaining = limit - len(keys)
+    needs = {key: active[key] - 1 for key in keys}
+    total_need = sum(needs.values())
+    if total_need > 0 and remaining > 0:
+        shares = {key: remaining * needs[key] / total_need for key in keys}
+        floors = {key: int(shares[key]) for key in keys}
+        used = 0
+        for key in keys:
+            budgets[key] += floors[key]
+            used += floors[key]
+        leftover = remaining - used
+        order = sorted(keys, key=lambda key: (-(shares[key] - floors[key]), key))
+        for key in order[:leftover]:
+            budgets[key] += 1
+    return {key: min(value, counts[key]) for key, value in budgets.items()}
+
+
 def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) -> dict[str, InotifyWatcher]:
+    dir_paths: dict[str, list[str]] = {}
+    for key, _source in config.iter_sources():
+        paths: list[str] = []
+        for rel_path in catalog.iter_dir_paths(root=key):
+            if not is_safe_relative_path(rel_path):
+                logger.warning("skipping unsafe inotify watch path: %r", rel_path)
+                continue
+            paths.append(rel_path)
+        paths.sort(key=lambda path: (path.count("/"), path))
+        dir_paths[key] = paths
+
+    total_dirs = sum(len(paths) for paths in dir_paths.values())
+    budgets: dict[str, int] | None = None
+    limit = inotify_watch_limit()
+    if limit is not None and total_dirs > limit:
+        budgets = _allocate_watch_budgets(
+            {key: len(paths) for key, paths in dir_paths.items()},
+            limit,
+        )
+        logger.warning(
+            "inotify max_user_watches=%d is smaller than %d catalog directories; "
+            "using partial watches (%d total) and periodic reconciliation for "
+            "unwatched directories (raise fs.inotify.max_user_watches for full live updates)",
+            limit,
+            total_dirs,
+            sum(budgets.values()),
+        )
+
     watchers: dict[str, InotifyWatcher] = {}
     current: InotifyWatcher | None = None
     try:
         for key, source in config.iter_sources():
+            paths = dir_paths[key]
+            budget = None if budgets is None else budgets.get(key, 0)
+            if budget == 0 and paths:
+                logger.warning(
+                    "inotify watch budget is 0 for %s; using periodic directory reconciliation",
+                    key,
+                )
+                continue
             try:
-                current = InotifyWatcher(_resolved_root(source.source_dir), logger)
+                current = InotifyWatcher(
+                    _resolved_root(source.source_dir),
+                    logger,
+                    max_watches=budget,
+                )
             except WatchError as exc:
                 current = None
                 logger.warning(
@@ -945,21 +1016,28 @@ def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) ->
                 )
                 continue
 
-            for rel_path in catalog.iter_dir_paths(root=key):
-                if not is_safe_relative_path(rel_path):
-                    logger.warning("skipping unsafe inotify watch path: %r", rel_path)
-                    continue
+            for rel_path in paths:
                 current.add_watch(rel_path)
-                if current.broken:
+                if current.limit_reached:
                     break
-            if current.broken:
-                logger.warning(
-                    "inotify watch limit/resource error for %s; falling back to periodic directory reconciliation",
-                    key,
-                )
+            watched = len(current.rel_to_wd)
+            if watched == 0:
+                if current.limit_reached or paths:
+                    logger.warning(
+                        "no inotify watches could be installed for %s; using periodic directory reconciliation",
+                        key,
+                    )
                 current.close()
                 current = None
                 continue
+            if watched < len(paths) or current.limit_reached:
+                logger.warning(
+                    "using partial inotify watches for %s: %d/%d directories; "
+                    "unwatched directories rely on periodic reconciliation",
+                    key,
+                    watched,
+                    len(paths),
+                )
             watchers[key] = current
             current = None
         return watchers

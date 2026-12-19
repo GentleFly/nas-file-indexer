@@ -41,8 +41,8 @@ Working branch: `fix/adversarial-review`.
 - [x] Do not treat transient per-entry stat failures as deletions.
 - [x] Ignore excluded paths/events and metadata-only changes for dirty/publish decisions; add capped debounce deadline.
 - [x] Catch per-iteration daemon errors, retry reconcile sooner after failure, close watchers in `finally`, handle `select` errors, and avoid stale watch fallback surprises.
-- [~] Address recursion/memory limits for deep/very large directories where practical (recursive traversal and flat-directory materialization remain; deferred optimization).
-- [ ] Precheck `fs.inotify.max_user_watches` / offer partial-watch fallback rather than dropping all watches for a source on watch-limit errors (deferred operational improvement).
+- [x] Replace recursive full/incremental tree traversal with iterative stacks and cover deep trees in tests; very large flat directories still sort one directory at a time as a deliberate deterministic-order memory trade-off.
+- [x] Precheck `fs.inotify.max_user_watches` and keep partial watches instead of dropping all watches for a source on watch-limit errors; unwatched directories rely on periodic reconciliation.
 
 ## Step 5 — TrueNAS Apps packaging
 
@@ -60,5 +60,5 @@ Working branch: `fix/adversarial-review`.
 - [x] Replace personal names/usernames/hostnames in public examples and tests with generic fixtures; fix author spelling consistency.
 - [x] Correct README claims (per-file atomicity, limitations) and document icon provenance/CDN placeholder.
 - [x] Run full test suite and packaging check after each step; commit each step separately.
-- [~] Rewrite git history to remove the historical personal email/name — requires an explicit decision and force-push; not done here.
+- [x] Historical personal name/email in git commits: owner decision 2026-12-19 — keep public history as-is; no rewrite/force-push.
 - [ ] After merging this branch and publishing a new image tag, update `packaging/truenas-app/.../ix_values.yaml` digest (the draft currently pins the already-published 0.7.0 image, which predates these fixes).
