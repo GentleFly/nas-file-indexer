@@ -56,6 +56,9 @@ class Catalog:
         path.parent.mkdir(parents=True, exist_ok=True)
         _ensure_regular_catalog_files(path)
         self.conn = sqlite3.connect(str(path))
+        # Keep SQLite temporary indexes/sorts in memory so catalog operation
+        # also works in read-only containers without a writable /tmp.
+        self.conn.execute("PRAGMA temp_store = MEMORY")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._create_schema()
 
