@@ -10,6 +10,7 @@ from nas_file_indexer.config import (
     DEFAULT_EXCLUDES,
     Config,
     ConfigError,
+    Source,
     is_path_excluded,
     normalize_exclude_paths,
     parse_duration,
@@ -17,6 +18,24 @@ from nas_file_indexer.config import (
 from nas_file_indexer.efu import efu_row, format_efu_path, format_timestamp, render_efu
 from nas_file_indexer.plocate import format_plocate_path
 from nas_file_indexer.scanner import TreeEntry
+
+
+def make_config(source, output, **overrides) -> Config:
+    source_keys = (
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    )
+    source_overrides = {key: overrides.pop(key) for key in list(overrides) if key in source_keys}
+    source_overrides.setdefault("plocate_prefix", "/mnt/nas/data")
+    return Config(
+        output_dir=output,
+        sources=(Source(source_dir=source, **source_overrides),),
+        **overrides,
+    )
 
 
 def test_parse_duration() -> None:
@@ -37,11 +56,7 @@ def test_parse_duration_rejects_invalid() -> None:
 
 
 def test_config_rejects_output_inside_source(tmp_path) -> None:
-    config = Config(
-        source_dir=tmp_path,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-    )
+    config = make_config(tmp_path, tmp_path / "index")
     with pytest.raises(ConfigError, match="inside source directory"):
         config.validate()
 
@@ -49,64 +64,41 @@ def test_config_rejects_output_inside_source(tmp_path) -> None:
 def test_config_requires_efu_prefix(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    config = Config(
-        source_dir=source,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix="  ",
-    )
-    with pytest.raises(ConfigError, match="EFU_PREFIX"):
+    config = make_config(source, tmp_path / "index", efu_prefix="  ")
+    with pytest.raises(ConfigError, match="efu_prefix"):
         config.validate()
 
 
 def test_config_rejects_catalog_name_conflicts(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    config = Config(
-        source_dir=source,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-        catalog_name="plocate.db",
-    )
-    with pytest.raises(ConfigError, match="CATALOG_NAME"):
+    config = make_config(source, tmp_path / "index", catalog_name="plocate.db")
+    with pytest.raises(ConfigError, match="catalog_name"):
         config.validate()
 
 
 def test_config_allows_relative_efu_without_prefix(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    config = Config(
-        source_dir=source,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix="",
-        efu_relative=True,
-    )
+    config = make_config(source, tmp_path / "index", efu_prefix="", efu_relative=True)
     config.validate()
 
 
 def test_config_relative_efu_prefix_validation(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    base = dict(
-        source_dir=source,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix="",
-        efu_relative=True,
-    )
-    Config(**base, efu_relative_prefix="..").validate()
-    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
-        Config(**base, efu_relative_prefix="/absolute").validate()
-    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
-        Config(**base, efu_relative_prefix=r"\\server\share").validate()
-    with pytest.raises(ConfigError, match="EFU_RELATIVE_PREFIX"):
-        Config(
-            **{
-                **base,
-                "efu_relative": False,
-                "efu_prefix": r"\\server\share",
-            },
+    base = dict(efu_prefix="", efu_relative=True)
+    make_config(source, tmp_path / "index", **base, efu_relative_prefix="..").validate()
+    with pytest.raises(ConfigError, match="efu_relative_prefix"):
+        make_config(source, tmp_path / "index", **base, efu_relative_prefix="/absolute").validate()
+    with pytest.raises(ConfigError, match="efu_relative_prefix"):
+        make_config(source, tmp_path / "index", **base, efu_relative_prefix=r"\\server\share").validate()
+    with pytest.raises(ConfigError, match="efu_relative_prefix"):
+        make_config(
+            source,
+            tmp_path / "index",
+            efu_prefix=r"\\server\share",
+            efu_relative=False,
             efu_relative_prefix="..",
         ).validate()
 
@@ -131,33 +123,18 @@ def test_config_allows_output_inside_source_only_when_excluded(tmp_path) -> None
     source = tmp_path / "src"
     source.mkdir()
     output = source / "index"
-    config = Config(
-        source_dir=source,
-        output_dir=output,
-        plocate_prefix="/mnt/nas/data",
-    )
-    with pytest.raises(ConfigError, match="EXCLUDE_PATHS"):
+    config = make_config(source, output)
+    with pytest.raises(ConfigError, match="exclude_paths"):
         config.validate()
 
-    excluded = Config(
-        source_dir=source,
-        output_dir=output,
-        plocate_prefix="/mnt/nas/data",
-        exclude_paths=("index",),
-    )
+    excluded = make_config(source, output, exclude_paths=("index",))
     excluded.validate()
 
 
 def test_config_allows_output_equal_source_and_auto_excludes_artifacts(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    config = Config(
-        source_dir=source,
-        output_dir=source,
-        plocate_prefix="/mnt/nas/data",
-        efu_relative=True,
-        efu_prefix="",
-    )
+    config = make_config(source, source, efu_relative=True, efu_prefix="")
     config.validate()
 
     excluded = config.effective_exclude_paths()
@@ -168,14 +145,15 @@ def test_config_allows_output_equal_source_and_auto_excludes_artifacts(tmp_path)
     assert ".nas-file-indexer-*" in config.effective_excludes()
 
 
+def test_config_requires_at_least_one_source(tmp_path) -> None:
+    with pytest.raises(ConfigError, match="at least one source"):
+        Config(output_dir=tmp_path / "index", sources=()).validate()
+
+
 def test_config_separate_output_does_not_auto_exclude_artifacts(tmp_path) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    config = Config(
-        source_dir=source,
-        output_dir=tmp_path / "index",
-        plocate_prefix="/mnt/nas/data",
-    )
+    config = make_config(source, tmp_path / "index")
     assert config.effective_exclude_paths() == ()
     assert ".nas-file-indexer-*" not in config.effective_excludes()
 

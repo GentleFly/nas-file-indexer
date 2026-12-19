@@ -7,29 +7,12 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The output bind directory must be writable by PUID:PGID (default 568:568).
-    # Multi-source TOML configuration (recommended when indexing more than one root).
-    # See config.example.toml and mount it read-only:
-    # volumes:
-    #   - ./config.example.toml:/config/indexer.toml:ro
-    #   - /path/to/data:/data:ro
-    #   - ./index:/index
-    # environment:
-    #   CONFIG_FILE: /config/indexer.toml
+    # Copy config.example.toml to indexer.toml and adjust sources and prefixes.
     volumes:
-      - /path/to/data:/data:ro
+      - ./indexer.toml:/config/indexer.toml:ro
+      - /path/to/data/users:/data/users:ro
+      - /path/to/data/media:/data/media:ro
       - ./index:/index
     environment:
-      SOURCE_DIR: /data
-      OUTPUT_DIR: /index
-      PLOCATE_PREFIX: /mnt/nas/data
-      EFU_ENABLED: "true"
-      EFU_PREFIX: '\\server\share'
-      # EFU_RELATIVE: "true"  # relative to files.efu location; ignores EFU_PREFIX
-      # EFU_RELATIVE_PREFIX: ".."  # use when files.efu is in a subdirectory
-      INCREMENTAL: "true"
-      CATALOG_NAME: catalog.sqlite3
-      PUBLISH_DELAY: 5s
-      INTERVAL: 24h
-      EXCLUDES: .git,.hg,.svn
-      # EXCLUDE_PATHS: alice/cache,alice/tmp
-      # Required if OUTPUT_DIR is inside SOURCE_DIR, e.g. EXCLUDE_PATHS: index
+      CONFIG_FILE: /config/indexer.toml
+      LOG_LEVEL: INFO

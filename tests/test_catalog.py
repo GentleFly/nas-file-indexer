@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from nas_file_indexer.catalog import Catalog, CatalogEntry, CatalogError
-from nas_file_indexer.config import Config, ConfigError
+from nas_file_indexer.config import Config, ConfigError, Source
 from nas_file_indexer.incremental import run_incremental_once
 from nas_file_indexer.indexer import AlreadyRunningError, output_lock
 
@@ -155,16 +155,14 @@ def test_config_rejects_internal_artifact_names(tmp_path) -> None:
     for field in ("plocate_name", "efu_name", "catalog_name"):
         with pytest.raises(ConfigError, match="internal indexer artifact"):
             Config(
-                source_dir=source,
                 output_dir=tmp_path / "out",
-                plocate_prefix="/mnt/nas/data",
+                sources=(Source(source_dir=source, plocate_prefix="/mnt/nas/data"),),
                 **{field: ".nas-file-indexer.lock"},
             ).validate()
     with pytest.raises(ConfigError, match="internal indexer artifact"):
         Config(
-            source_dir=source,
             output_dir=tmp_path / "out",
-            plocate_prefix="/mnt/nas/data",
+            sources=(Source(source_dir=source, plocate_prefix="/mnt/nas/data"),),
             plocate_name=".nas-file-indexer-temp",
         ).validate()
 
@@ -178,9 +176,8 @@ def test_incremental_removes_unsafe_catalog_path_without_touching_outside(tmp_pa
     outside.mkdir()
     (outside / "secret.txt").write_text("secret", encoding="utf-8")
     config = Config(
-        source_dir=source,
         output_dir=output,
-        plocate_prefix="/mnt/nas/source",
+        sources=(Source(source_dir=source, plocate_prefix="/mnt/nas/source", name="default"),),
         incremental=True,
     )
     run_incremental_once(config, logging.getLogger("test"))

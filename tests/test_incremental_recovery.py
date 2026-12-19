@@ -31,11 +31,28 @@ requires_plocate = pytest.mark.skipif(
 
 
 def make_config(tmp_path: Path, source: Path, output: Path, **overrides) -> Config:
-    values = dict(
+    source_overrides = {}
+    for key in (
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    ):
+        if key in overrides:
+            source_overrides[key] = overrides.pop(key)
+    source_obj = Source(
         source_dir=source,
+        plocate_prefix=source_overrides.pop("plocate_prefix", "/mnt/nas/data"),
+        efu_prefix=source_overrides.pop("efu_prefix", r"\\server\share"),
+        name="default",
+        **source_overrides,
+    )
+    values = dict(
         output_dir=output,
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix=r"\\server\share",
+        sources=(source_obj,),
+        efu_enabled=True,
         incremental=True,
         interval_seconds=3600,
         publish_delay_seconds=0.05,
@@ -323,9 +340,7 @@ def test_resolve_source_rejects_mismatched_or_unknown_key(tmp_path) -> None:
     first_source = Source(source_dir=first, plocate_prefix="/mnt/nas/first", name="first")
     second_source = Source(source_dir=second, plocate_prefix="/mnt/nas/second", name="second")
     config = Config(
-        source_dir=first,
         output_dir=tmp_path / "output",
-        plocate_prefix="/mnt/nas/first",
         sources=(first_source, second_source),
     )
     assert _resolve_source(config, None, "second") == ("second", second_source)

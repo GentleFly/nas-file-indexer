@@ -7,9 +7,27 @@ from pathlib import Path
 
 import pytest
 
-from nas_file_indexer.config import Config
+from nas_file_indexer.config import Config, Source
 from nas_file_indexer.indexer import run_once
 from nas_file_indexer.plocate import PlocateBuildError, build_plocate_db
+
+
+def make_config(source: Path, output: Path, **overrides) -> Config:
+    source_keys = (
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    )
+    source_overrides = {key: overrides.pop(key) for key in list(overrides) if key in source_keys}
+    source_overrides.setdefault("plocate_prefix", "/mnt/nas/data")
+    return Config(
+        output_dir=output,
+        sources=(Source(source_dir=source, **source_overrides),),
+        **overrides,
+    )
 
 pytestmark = pytest.mark.skipif(
     shutil.which("plocate-build") is None or shutil.which("plocate") is None,
@@ -27,9 +45,9 @@ def test_run_once_builds_plocate_and_efu(tmp_path: Path) -> None:
     (source / ".git").mkdir()
     (source / ".git" / "config").write_text("ignored", encoding="utf-8")
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/users",
         efu_enabled=True,
         efu_prefix=r"\\server\users",
@@ -66,9 +84,9 @@ def test_run_once_with_relative_efu(tmp_path: Path) -> None:
     (source / "alice" / "docs").mkdir(parents=True)
     (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/users",
         efu_prefix="",
         efu_relative=True,
@@ -90,9 +108,9 @@ def test_run_once_with_relative_efu_prefix(tmp_path: Path) -> None:
     (source / "alice" / "docs").mkdir(parents=True)
     (source / "alice" / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/users",
         efu_prefix="",
         efu_relative=True,
@@ -112,9 +130,9 @@ def test_run_once_with_output_equal_source_excludes_its_artifacts(tmp_path: Path
     source = tmp_path / "users"
     (source / "docs").mkdir(parents=True)
     (source / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
-    config = Config(
-        source_dir=source,
-        output_dir=source,
+    config = make_config(
+        source,
+        source,
         plocate_prefix="/mnt/nas/users",
         efu_prefix="",
         efu_relative=True,
@@ -140,9 +158,9 @@ def test_run_once_with_output_inside_source_when_excluded(tmp_path: Path) -> Non
     (source / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
     output = source / "index"
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/data",
         efu_prefix=r"\\server\share",
         exclude_paths=("index",),
@@ -166,9 +184,9 @@ def test_run_once_succeeds_when_chmod_is_not_permitted(
     output = tmp_path / "output"
     source.mkdir()
     (source / "one.txt").write_text("1", encoding="utf-8")
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/data",
     )
 
@@ -188,9 +206,9 @@ def test_run_once_without_efu(tmp_path: Path) -> None:
     source.mkdir()
     (source / "one.txt").write_text("1", encoding="utf-8")
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/data",
         efu_enabled=False,
     )
@@ -207,9 +225,9 @@ def test_missing_plocate_build_does_not_publish_indexes(tmp_path: Path) -> None:
     source.mkdir()
     (source / "one.txt").write_text("1", encoding="utf-8")
 
-    config = Config(
-        source_dir=source,
-        output_dir=output,
+    config = make_config(
+        source,
+        output,
         plocate_prefix="/mnt/nas/data",
         plocate_build="definitely-not-a-real-plocate-build",
     )

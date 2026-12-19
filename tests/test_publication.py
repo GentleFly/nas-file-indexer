@@ -12,9 +12,9 @@ from typing import Callable
 import pytest
 
 from nas_file_indexer import incremental, plocate
-from nas_file_indexer.config import Config
-from nas_file_indexer.indexer import run_once
+from nas_file_indexer.config import Config, Source
 from nas_file_indexer.incremental import run_incremental_daemon, run_incremental_once
+from nas_file_indexer.indexer import run_once
 from nas_file_indexer.plocate import PlocateBuildError, build_plocate_db
 
 HAS_PLOCATE = shutil.which("plocate-build") is not None and shutil.which("plocate") is not None
@@ -25,11 +25,27 @@ requires_plocate = pytest.mark.skipif(
 
 
 def make_config(tmp_path: Path, source: Path, output: Path, **overrides) -> Config:
-    values = dict(
+    source_overrides = {}
+    for key in (
+        "plocate_prefix",
+        "efu_prefix",
+        "efu_relative",
+        "efu_relative_prefix",
+        "excludes",
+        "exclude_paths",
+    ):
+        if key in overrides:
+            source_overrides[key] = overrides.pop(key)
+    source_obj = Source(
         source_dir=source,
+        plocate_prefix=source_overrides.pop("plocate_prefix", "/mnt/nas/data"),
+        efu_prefix=source_overrides.pop("efu_prefix", r"\\server\share"),
+        **source_overrides,
+    )
+    values = dict(
         output_dir=output,
-        plocate_prefix="/mnt/nas/data",
-        efu_prefix=r"\\server\share",
+        sources=(source_obj,),
+        efu_enabled=True,
         incremental=True,
         interval_seconds=3600,
         publish_delay_seconds=0.05,
