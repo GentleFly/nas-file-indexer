@@ -42,7 +42,7 @@ Working branch: `fix/adversarial-review`.
 - [x] Ignore excluded paths/events and metadata-only changes for dirty/publish decisions; add capped debounce deadline.
 - [x] Catch per-iteration daemon errors, retry reconcile sooner after failure, close watchers in `finally`, handle `select` errors, and avoid stale watch fallback surprises.
 - [~] Address recursion/memory limits for deep/very large directories where practical (recursive traversal and flat-directory materialization remain; deferred optimization).
-- [ ] Precheck `fs.inotify.max_user_watches` / offer partial-watch fallback rather than dropping all watches for a source on watch-limit errors (deferred operational improvement).
+- [x] Precheck `fs.inotify.max_user_watches` and keep partial watches instead of dropping all watches for a source on watch-limit errors; unwatched directories rely on periodic reconciliation.
 
 ## Step 5 — TrueNAS Apps packaging
 

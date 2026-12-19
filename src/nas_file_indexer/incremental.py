@@ -32,6 +32,7 @@ from .watcher import (
     InotifyEvent,
     InotifyWatcher,
     WatchError,
+    inotify_watch_limit,
 )
 
 SCHEMA_VERSION = "3"
@@ -929,13 +930,87 @@ def run_incremental_once(
             catalog.close()
 
 
+def _allocate_watch_budgets(counts: Mapping[str, int], limit: int) -> dict[str, int]:
+    """Distribute a global inotify watch budget across sources."""
+    budgets = {key: 0 for key in counts}
+    active = {key: count for key, count in sorted(counts.items()) if count > 0}
+    if limit <= 0 or not active:
+        return budgets
+    total = sum(active.values())
+    if total <= limit:
+        budgets.update(active)
+        return budgets
+    keys = sorted(active)
+    if limit < len(keys):
+        for key in sorted(keys, key=lambda key: (-active[key], key))[:limit]:
+            budgets[key] = 1
+        return budgets
+    for key in keys:
+        budgets[key] = 1
+    remaining = limit - len(keys)
+    needs = {key: active[key] - 1 for key in keys}
+    total_need = sum(needs.values())
+    if total_need > 0 and remaining > 0:
+        shares = {key: remaining * needs[key] / total_need for key in keys}
+        floors = {key: int(shares[key]) for key in keys}
+        used = 0
+        for key in keys:
+            budgets[key] += floors[key]
+            used += floors[key]
+        leftover = remaining - used
+        order = sorted(keys, key=lambda key: (-(shares[key] - floors[key]), key))
+        for key in order[:leftover]:
+            budgets[key] += 1
+    return {key: min(value, counts[key]) for key, value in budgets.items()}
+
+
 def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) -> dict[str, InotifyWatcher]:
+    dir_paths: dict[str, list[str]] = {}
+    for key, _source in config.iter_sources():
+        paths: list[str] = []
+        for rel_path in catalog.iter_dir_paths(root=key):
+            if not is_safe_relative_path(rel_path):
+                logger.warning("skipping unsafe inotify watch path: %r", rel_path)
+                continue
+            paths.append(rel_path)
+        paths.sort(key=lambda path: (path.count("/"), path))
+        dir_paths[key] = paths
+
+    total_dirs = sum(len(paths) for paths in dir_paths.values())
+    budgets: dict[str, int] | None = None
+    limit = inotify_watch_limit()
+    if limit is not None and total_dirs > limit:
+        budgets = _allocate_watch_budgets(
+            {key: len(paths) for key, paths in dir_paths.items()},
+            limit,
+        )
+        logger.warning(
+            "inotify max_user_watches=%d is smaller than %d catalog directories; "
+            "using partial watches (%d total) and periodic reconciliation for "
+            "unwatched directories (raise fs.inotify.max_user_watches for full live updates)",
+            limit,
+            total_dirs,
+            sum(budgets.values()),
+        )
+
     watchers: dict[str, InotifyWatcher] = {}
     current: InotifyWatcher | None = None
     try:
         for key, source in config.iter_sources():
+            paths = dir_paths[key]
+            budget = None if budgets is None else budgets.get(key, 0)
+            if budget == 0 and paths:
+                logger.warning(
+                    "inotify watch budget is 0 for %s; using periodic directory reconciliation",
+                    key,
+                )
+                continue
             try:
-                current = InotifyWatcher(_resolved_root(source.source_dir), logger)
+                current = InotifyWatcher(
+                    _resolved_root(source.source_dir),
+                    logger,
+                    max_watches=budget,
+                )
             except WatchError as exc:
                 current = None
                 logger.warning(
@@ -945,21 +1020,28 @@ def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) ->
                 )
                 continue
 
-            for rel_path in catalog.iter_dir_paths(root=key):
-                if not is_safe_relative_path(rel_path):
-                    logger.warning("skipping unsafe inotify watch path: %r", rel_path)
-                    continue
+            for rel_path in paths:
                 current.add_watch(rel_path)
-                if current.broken:
+                if current.limit_reached:
                     break
-            if current.broken:
-                logger.warning(
-                    "inotify watch limit/resource error for %s; falling back to periodic directory reconciliation",
-                    key,
-                )
+            watched = len(current.rel_to_wd)
+            if watched == 0:
+                if current.limit_reached or paths:
+                    logger.warning(
+                        "no inotify watches could be installed for %s; using periodic directory reconciliation",
+                        key,
+                    )
                 current.close()
                 current = None
                 continue
+            if watched < len(paths) or current.limit_reached:
+                logger.warning(
+                    "using partial inotify watches for %s: %d/%d directories; "
+                    "unwatched directories rely on periodic reconciliation",
+                    key,
+                    watched,
+                    len(paths),
+                )
             watchers[key] = current
             current = None
         return watchers

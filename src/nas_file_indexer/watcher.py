@@ -37,6 +37,7 @@ WATCH_MASK = (
 )
 
 _EVENT_HEADER = struct.Struct("iIII")
+INOTIFY_PROC_DIR = Path("/proc/sys/fs/inotify")
 _LIBC = ctypes.CDLL(None, use_errno=True)
 _LIBC.inotify_init1.argtypes = [ctypes.c_int]
 _LIBC.inotify_init1.restype = ctypes.c_int
@@ -48,6 +49,27 @@ _LIBC.inotify_rm_watch.restype = ctypes.c_int
 
 class WatchError(RuntimeError):
     """Raised when the inotify watcher cannot be initialized."""
+
+
+def inotify_watch_limit() -> int | None:
+    """Return the kernel per-user inotify watch limit when available."""
+    try:
+        raw = (INOTIFY_PROC_DIR / "max_user_watches").read_text(encoding="ascii")
+        return int(raw.strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _inotify_add_watch(fd: int, actual: Path) -> int:
+    wd = _LIBC.inotify_add_watch(
+        fd,
+        os.fsencode(str(actual)),
+        ctypes.c_uint32(WATCH_MASK),
+    )
+    if wd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return int(wd)
 
 
 @dataclass(frozen=True)
@@ -62,9 +84,16 @@ class InotifyEvent:
 class InotifyWatcher:
     """Recursive directory watcher using only namespace inotify events."""
 
-    def __init__(self, root: Path, logger: logging.Logger) -> None:
+    def __init__(
+        self,
+        root: Path,
+        logger: logging.Logger,
+        *,
+        max_watches: int | None = None,
+    ) -> None:
         self.root = root
         self.log = logger
+        self.max_watches = max_watches
         self.fd = _LIBC.inotify_init1(IN_CLOEXEC | IN_NONBLOCK)
         if self.fd < 0:
             err = ctypes.get_errno()
@@ -72,6 +101,7 @@ class InotifyWatcher:
         self.wd_to_rel: dict[int, str] = {}
         self.rel_to_wd: dict[str, int] = {}
         self.broken = False
+        self.limit_reached = False
 
     def close(self) -> None:
         if self.fd >= 0:
@@ -81,6 +111,7 @@ class InotifyWatcher:
                 self.fd = -1
         self.wd_to_rel.clear()
         self.rel_to_wd.clear()
+        self.limit_reached = False
 
     def add_watch(self, rel_path: str) -> int | None:
         if self.fd < 0 or self.broken:
@@ -91,18 +122,39 @@ class InotifyWatcher:
         existing = self.rel_to_wd.get(rel_path)
         if existing is not None:
             return existing
+        if self.limit_reached:
+            return None
+        if self.max_watches is not None and len(self.rel_to_wd) >= self.max_watches:
+            self.limit_reached = True
+            self.log.warning(
+                "inotify watch budget reached for %s (%d watch(es)); relying on "
+                "periodic reconciliation for additional directories",
+                self.root,
+                self.max_watches,
+            )
+            return None
 
         actual = self.root / rel_path if rel_path else self.root
-        wd = _LIBC.inotify_add_watch(
-            self.fd,
-            os.fsencode(str(actual)),
-            ctypes.c_uint32(WATCH_MASK),
-        )
-        if wd < 0:
-            err = ctypes.get_errno()
-            self.log.warning("inotify_add_watch(%s) failed: %s", actual, os.strerror(err))
+        try:
+            wd = _inotify_add_watch(self.fd, actual)
+        except OSError as exc:
+            err = exc.errno
             if err in {errno.ENOSPC, errno.EMFILE, errno.ENOMEM}:
-                self.broken = True
+                self.limit_reached = True
+                self.log.warning(
+                    "inotify watch limit reached for %s (%s); keeping %d existing watch(es) "
+                    "and relying on periodic reconciliation for unwatched directories "
+                    "(raise fs.inotify.max_user_watches for full live updates)",
+                    self.root,
+                    exc,
+                    len(self.rel_to_wd),
+                )
+            else:
+                self.log.warning(
+                    "inotify_add_watch(%s) failed: %s",
+                    actual,
+                    os.strerror(err) if err is not None else str(exc),
+                )
             return None
 
         old_rel = self.wd_to_rel.get(wd)

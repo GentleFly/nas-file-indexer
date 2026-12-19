@@ -200,7 +200,7 @@ Without `--incremental`, every run performs a complete directory walk. With incr
 2. In daemon mode, an `inotify` watcher tracks directory namespace events (`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`, `IN_MOVED_TO`) and updates the catalog without rescanning unchanged files. Changes are published after `PUBLISH_DELAY`.
 3. Every `INTERVAL`, directory `mtime`/`ctime` values are reconciled; only changed directories are scanned. This catches changes missed while the watcher was down, `IN_Q_OVERFLOW`, or watch setup failures.
 4. `--incremental --once` performs the catalog update/reconciliation pass and exits without starting the watcher — useful for cron/systemd timers.
-5. If `inotify` is unavailable or the watch limit is reached, the daemon falls back to periodic directory reconciliation.
+5. If `inotify` is unavailable or the watch limit is reached, the daemon keeps any watches already installed and uses partial watches; directories without a watch are picked up by periodic reconciliation. A warning is logged when the catalog directory count exceeds `fs.inotify.max_user_watches`.
 
 In incremental mode, `files.efu` contains **only the `Filename` column**. Size and modification time are intentionally omitted because content-only changes do not alter a parent directory's `mtime`; keeping metadata would make it stale. Full-scan mode keeps `Filename,Size,Date Modified`.
 
@@ -213,7 +213,7 @@ sysctl fs.inotify.max_user_watches
 # e.g. host sysctl: fs.inotify.max_user_watches = 204800
 ```
 
-Each watch costs roughly 1 KB of kernel memory. The container cannot raise this limit itself.
+Each watch costs roughly 1 KB of kernel memory. The container cannot raise this limit itself. At startup the daemon compares the catalog directory count with `fs.inotify.max_user_watches` and logs a warning before installing watches when the limit is too low. If the limit is hit anyway, it keeps the already installed watches (partial-watch mode) and relies on periodic directory reconciliation for the remaining directories; raise the sysctl and restart for full live updates.
 
 Changing `SOURCE_DIR`, `EXCLUDES`, `EXCLUDE_PATHS`, source entries, or per-source prefixes automatically triggers a full catalog rebuild on the next incremental run. Delete `catalog.sqlite3` to force a rebuild manually. One catalog database stores all configured sources under separate namespaces.
 

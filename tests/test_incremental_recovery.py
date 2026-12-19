@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
 from nas_file_indexer import scanner
+from nas_file_indexer import watcher as watcher_module
 from nas_file_indexer.catalog import Catalog
 from nas_file_indexer.config import Config, ConfigError, Source
 from nas_file_indexer.incremental import (
+    _allocate_watch_budgets,
     _resolve_source,
+    _start_watchers,
     process_inotify_events,
     reconcile_tree,
     run_incremental_once,
@@ -180,6 +185,108 @@ def test_process_inotify_events_ignores_excluded_names(tmp_path) -> None:
         assert need_reconcile is False
     finally:
         watcher.close()
+        catalog.close()
+
+
+def test_inotify_watch_limit_reads_sysctl(tmp_path, monkeypatch) -> None:
+    (tmp_path / "max_user_watches").write_text("4242\n", encoding="ascii")
+    monkeypatch.setattr(watcher_module, "INOTIFY_PROC_DIR", tmp_path)
+    assert watcher_module.inotify_watch_limit() == 4242
+    (tmp_path / "max_user_watches").unlink()
+    assert watcher_module.inotify_watch_limit() is None
+
+
+def test_allocate_watch_budgets_distributes_without_exceeding_limit() -> None:
+    counts = {"users": 100, "films": 2, "torrents": 3}
+    budgets = _allocate_watch_budgets(counts, 10)
+    assert sum(budgets.values()) == 10
+    assert all(1 <= budgets[key] <= counts[key] for key in counts)
+    assert budgets["users"] > budgets["torrents"] >= budgets["films"]
+    assert _allocate_watch_budgets(counts, 2) == {"users": 1, "films": 0, "torrents": 1}
+    assert _allocate_watch_budgets(counts, 200) == counts
+    assert _allocate_watch_budgets(counts, 0) == {"users": 0, "films": 0, "torrents": 0}
+
+
+def test_inotify_watcher_partial_budget_keeps_events(tmp_path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "sub").mkdir()
+    watcher = InotifyWatcher(source.resolve(), logging.getLogger("test"), max_watches=1)
+    try:
+        assert watcher.add_watch("") is not None
+        assert watcher.add_watch("sub") is None
+        assert watcher.limit_reached is True
+        assert watcher.broken is False
+        (source / "new.txt").write_text("x", encoding="utf-8")
+        events = watcher.poll(2.0)
+    finally:
+        watcher.close()
+    assert any(event.name == "new.txt" for event in events)
+
+
+def test_inotify_watcher_enospc_keeps_existing_watches(tmp_path, monkeypatch, caplog) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "sub").mkdir()
+    watcher = InotifyWatcher(source.resolve(), logging.getLogger("test"))
+    real_add = watcher_module._inotify_add_watch
+    calls = {"count": 0}
+
+    def fake_add(fd: int, actual: Path) -> int:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return real_add(fd, actual)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(watcher_module, "_inotify_add_watch", fake_add)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert watcher.add_watch("") is not None
+            assert watcher.add_watch("sub") is None
+        assert watcher.limit_reached is True
+        assert watcher.broken is False
+        assert "keeping 1 existing watch" in caplog.text
+        (source / "after.txt").write_text("x", encoding="utf-8")
+        events = watcher.poll(2.0)
+    finally:
+        watcher.close()
+    assert any(event.name == "after.txt" for event in events)
+
+
+def test_start_watchers_precheck_creates_partial_watcher(tmp_path, monkeypatch, caplog) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    (source / "a" / "b").mkdir(parents=True)
+    output.mkdir()
+    config = make_config(tmp_path, source, output)
+    catalog = Catalog(output / config.catalog_name)
+    try:
+        for rel_path, parent in (("", None), ("a", ""), ("a/b", "a")):
+            actual = source / rel_path if rel_path else source
+            st = os.stat(actual)
+            catalog.upsert_dir(
+                rel_path,
+                parent,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                inode=st.st_ino,
+                device=st.st_dev,
+                root="default",
+            )
+        monkeypatch.setattr("nas_file_indexer.incremental.inotify_watch_limit", lambda: 2)
+        with caplog.at_level(logging.WARNING):
+            watchers = _start_watchers(catalog, config, logging.getLogger("test"))
+        try:
+            assert set(watchers) == {"default"}
+            watcher = watchers["default"]
+            assert set(watcher.rel_to_wd) == {"", "a"}
+            assert watcher.limit_reached is True
+            assert "max_user_watches=2 is smaller than 3" in caplog.text
+            assert "using partial inotify watches" in caplog.text
+        finally:
+            for watcher in watchers.values():
+                watcher.close()
+    finally:
         catalog.close()
 
 
