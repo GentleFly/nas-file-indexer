@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 
 import pytest
 
@@ -13,12 +14,74 @@ from nas_file_indexer.indexer import AlreadyRunningError, output_lock
 def test_catalog_parent_queries_use_parent_path_indexes(tmp_path) -> None:
     catalog = Catalog(tmp_path / "catalog.sqlite3")
     try:
+        assert catalog.conn.execute("PRAGMA temp_store").fetchone()[0] == 2
         for query in (
             "EXPLAIN QUERY PLAN SELECT path, parent, is_dir, size, mtime_ns, ctime_ns "
             "FROM entries WHERE root = ? AND parent = ? ORDER BY path",
             "EXPLAIN QUERY PLAN SELECT path FROM dirs WHERE root = ? AND parent = ? ORDER BY path",
         ):
             plan = " ".join(str(row[-1]) for row in catalog.conn.execute(query, ("root", "")))
+            assert "root_parent_path_idx" in plan
+            assert "SCAN " not in plan
+    finally:
+        catalog.close()
+
+
+def test_catalog_migrates_legacy_schema_with_memory_temp_store(tmp_path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE entries (
+            root TEXT NOT NULL,
+            path TEXT NOT NULL,
+            parent TEXT NOT NULL,
+            is_dir INTEGER NOT NULL,
+            size INTEGER,
+            mtime_ns INTEGER NOT NULL,
+            ctime_ns INTEGER NOT NULL,
+            PRIMARY KEY (root, path)
+        );
+        CREATE INDEX entries_root_parent_idx ON entries(root, parent);
+        CREATE TABLE dirs (
+            root TEXT NOT NULL,
+            path TEXT NOT NULL,
+            parent TEXT,
+            mtime_ns INTEGER NOT NULL,
+            ctime_ns INTEGER NOT NULL,
+            PRIMARY KEY (root, path)
+        );
+        CREATE INDEX dirs_root_parent_idx ON dirs(root, parent);
+        INSERT INTO meta(key, value) VALUES('schema_version', '2');
+        """
+    )
+    conn.executemany(
+        "INSERT INTO entries(root, path, parent, is_dir, size, mtime_ns, ctime_ns) "
+        "VALUES('r', ?, ?, ?, ?, ?, ?)",
+        [(f"dir-{i}/file-{i}", f"dir-{i}", 0, i, i, i) for i in range(5000)],
+    )
+    conn.commit()
+    conn.close()
+
+    catalog = Catalog(path)
+    try:
+        assert catalog.conn.execute("PRAGMA temp_store").fetchone()[0] == 2
+        assert {"inode", "device"} <= catalog._column_names("dirs")
+        indexes = {
+            row[0]
+            for row in catalog.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            ).fetchall()
+        }
+        assert "entries_root_parent_path_idx" in indexes
+        assert "dirs_root_parent_path_idx" in indexes
+        for query in (
+            "EXPLAIN QUERY PLAN SELECT path, parent, is_dir, size, mtime_ns, ctime_ns "
+            "FROM entries WHERE root = ? AND parent = ? ORDER BY path",
+            "EXPLAIN QUERY PLAN SELECT path FROM dirs WHERE root = ? AND parent = ? ORDER BY path",
+        ):
+            plan = " ".join(str(row[-1]) for row in catalog.conn.execute(query, ("r", "")))
             assert "root_parent_path_idx" in plan
             assert "SCAN " not in plan
     finally:
