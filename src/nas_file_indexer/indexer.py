@@ -5,6 +5,7 @@ import fcntl
 import logging
 import os
 import shutil
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -51,9 +52,17 @@ class PublishResult:
 
 @contextmanager
 def output_lock(lock_path: Path) -> Iterator[None]:
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    flags = os.O_RDWR | os.O_CREAT
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o644)
+    except OSError as exc:
+        raise AlreadyRunningError(f"cannot open lock file {lock_path}: {exc}") from exc
     try:
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise AlreadyRunningError(f"lock path is not a regular file: {lock_path}")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise AlreadyRunningError(f"another indexer is using {lock_path}") from exc

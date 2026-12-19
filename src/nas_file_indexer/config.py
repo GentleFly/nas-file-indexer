@@ -40,6 +40,15 @@ def normalize_exclude_paths(paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(result)
 
 
+def is_safe_relative_path(rel_path: str, *, allow_root: bool = True) -> bool:
+    """Return True for a plain relative POSIX path with no traversal components."""
+    if rel_path == "":
+        return allow_root
+    if rel_path.startswith("/"):
+        return False
+    return all(part not in {"", ".", ".."} for part in rel_path.split("/"))
+
+
 def is_path_excluded(rel_path: str, exclude_paths: tuple[str, ...]) -> bool:
     """Return True when rel_path equals or lies below an excluded relative path."""
     for raw in exclude_paths:
@@ -220,6 +229,8 @@ class Config:
         for label, name in names:
             if not name or name in {".", ".."} or "/" in name or "\\" in name:
                 raise ConfigError(f"{label} must be a plain file name, got {name!r}")
+            if name == ".nas-file-indexer.lock" or name.startswith(".nas-file-indexer-"):
+                raise ConfigError(f"{label} conflicts with an internal indexer artifact: {name!r}")
 
         if self.efu_enabled and self.efu_name == self.plocate_name:
             raise ConfigError("EFU_NAME and PLOCATE_NAME must be different")
@@ -245,14 +256,13 @@ class Config:
         if self.output_is_source_root(selected):
             artifacts = [
                 self.plocate_name,
+                self.efu_name,
                 self.catalog_name,
                 self.catalog_name + "-journal",
                 self.catalog_name + "-wal",
                 self.catalog_name + "-shm",
                 ".nas-file-indexer.lock",
             ]
-            if self.efu_enabled:
-                artifacts.append(self.efu_name)
             for name in artifacts:
                 if name not in paths:
                     paths.append(name)

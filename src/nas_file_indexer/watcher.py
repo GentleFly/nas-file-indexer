@@ -9,6 +9,8 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import is_safe_relative_path
+
 IN_MOVED_FROM = 0x00000040
 IN_MOVED_TO = 0x00000080
 IN_CREATE = 0x00000100
@@ -82,6 +84,9 @@ class InotifyWatcher:
 
     def add_watch(self, rel_path: str) -> int | None:
         if self.fd < 0 or self.broken:
+            return None
+        if not is_safe_relative_path(rel_path):
+            self.log.warning("inotify_add_watch skipped unsafe path: %r", rel_path)
             return None
         existing = self.rel_to_wd.get(rel_path)
         if existing is not None:

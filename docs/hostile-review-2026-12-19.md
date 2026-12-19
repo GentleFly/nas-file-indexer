@@ -8,11 +8,11 @@ Working branch: `fix/adversarial-review`.
 
 ## Step 1 — Catalog queries, path containment, safe file opening
 
-- [ ] Parent/child catalog queries must use `(root, parent)` indexes instead of scanning the whole root via `ORDER BY path`.
-- [ ] `delete_subtree()` must be case-sensitive and index-friendly (`Foo` must not delete `foo/...`).
-- [ ] Reject absolute/`..`/out-of-root paths read from the catalog before filesystem access or watching.
-- [ ] Do not follow symlinks for catalog/lock files (`O_NOFOLLOW`/`lstat` checks), reserve internal artifact names, and protect output-in-source mode.
-- [ ] Add regression tests for query plans, case-variant siblings, crafted catalog paths, and symlink outputs.
+- [x] Parent/child catalog queries must use `(root, parent)` indexes instead of scanning the whole root via `ORDER BY path`.
+- [x] `delete_subtree()` must be case-sensitive and index-friendly (`Foo` must not delete `foo/...`).
+- [x] Reject absolute/`..`/out-of-root paths read from the catalog before filesystem access or watching.
+- [x] Do not follow symlinks for catalog/lock files (`O_NOFOLLOW`/`lstat` checks), reserve internal artifact names, and protect output-in-source mode.
+- [x] Add regression tests for query plans, case-variant siblings, crafted catalog paths, and symlink outputs.
 
 ## Step 2 — Publication durability and recovery
 

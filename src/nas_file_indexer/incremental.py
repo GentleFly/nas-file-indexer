@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .catalog import Catalog, CatalogEntry
-from .config import Config, Source, is_path_excluded
+from .config import Config, Source, is_path_excluded, is_safe_relative_path
 from .indexer import PublishResult, SourcedEntry, output_lock, publish_indexes
 from .scanner import TreeEntry, scan_tree
 from .watcher import (
@@ -54,6 +54,8 @@ def _parent_path(rel_path: str) -> str:
 
 def _actual_path(source: Source, rel_path: str) -> Path:
     root = source.source_dir.resolve()
+    if not is_safe_relative_path(rel_path):
+        raise ValueError(f"unsafe relative path in catalog: {rel_path!r}")
     return root / rel_path if rel_path else root
 
 
@@ -247,7 +249,12 @@ def _reconcile_dir(
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    actual = _actual_path(source, rel_path)
+    try:
+        actual = _actual_path(source, rel_path)
+    except ValueError as exc:
+        logger.warning("removing unsafe catalog path %r: %s", rel_path, exc)
+        catalog.delete_subtree(rel_path, root=source_key)
+        return True
     try:
         st = os.stat(actual, follow_symlinks=(rel_path == ""))
     except OSError as exc:
@@ -460,7 +467,12 @@ def _refresh_dir(
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    actual = _actual_path(source, rel_path)
+    try:
+        actual = _actual_path(source, rel_path)
+    except ValueError as exc:
+        logger.warning("removing unsafe catalog path %r: %s", rel_path, exc)
+        catalog.delete_subtree(rel_path, root=source_key)
+        return True
     try:
         st = os.stat(actual, follow_symlinks=(rel_path == ""))
     except OSError as exc:
@@ -688,6 +700,9 @@ def _start_watchers(catalog: Catalog, config: Config, logger: logging.Logger) ->
             continue
 
         for rel_path in catalog.iter_dir_paths(root=key):
+            if not is_safe_relative_path(rel_path):
+                logger.warning("skipping unsafe inotify watch path: %r", rel_path)
+                continue
             watcher.add_watch(rel_path)
             if watcher.broken:
                 break

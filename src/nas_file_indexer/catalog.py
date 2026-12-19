@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
+
+
+class CatalogError(RuntimeError):
+    """Invalid or unsafe catalog storage path."""
 
 
 @dataclass(frozen=True)
@@ -25,9 +31,15 @@ class DirectoryState:
     ctime_ns: int
 
 
-def _like_prefix(path: str) -> str:
-    escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return escaped + "/%"
+def _ensure_regular_catalog_files(path: Path) -> None:
+    candidates = [path] + [path.with_name(path.name + suffix) for suffix in ("-journal", "-wal", "-shm")]
+    for candidate in candidates:
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise CatalogError(f"catalog path is not a regular file: {candidate}")
 
 
 class Catalog:
@@ -40,6 +52,7 @@ class Catalog:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_regular_catalog_files(path)
         self.conn = sqlite3.connect(str(path))
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._create_schema()
@@ -89,11 +102,13 @@ class Catalog:
                 )
                 """
             )
+            self.conn.execute("DROP INDEX IF EXISTS entries_root_parent_idx")
+            self.conn.execute("DROP INDEX IF EXISTS dirs_root_parent_idx")
             self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS entries_root_parent_idx ON entries(root, parent)"
+                "CREATE INDEX IF NOT EXISTS entries_root_parent_path_idx ON entries(root, parent, path)"
             )
             self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS dirs_root_parent_idx ON dirs(root, parent)"
+                "CREATE INDEX IF NOT EXISTS dirs_root_parent_path_idx ON dirs(root, parent, path)"
             )
 
     def close(self) -> None:
@@ -226,22 +241,19 @@ class Catalog:
             self.clear_root(root)
             return dirs
 
-        pattern = _like_prefix(path)
+        lower = path + "/"
+        upper = path + "0"
+        subtree = "root = ? AND (path = ? OR (path >= ? AND path < ?))"
+        params = (root, path, lower, upper)
         dirs = [
             str(row[0])
             for row in self.conn.execute(
-                "SELECT path FROM dirs WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-                (root, path, pattern),
+                f"SELECT path FROM dirs WHERE {subtree}",
+                params,
             )
         ]
-        self.conn.execute(
-            "DELETE FROM entries WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-            (root, path, pattern),
-        )
-        self.conn.execute(
-            "DELETE FROM dirs WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-            (root, path, pattern),
-        )
+        self.conn.execute(f"DELETE FROM entries WHERE {subtree}", params)
+        self.conn.execute(f"DELETE FROM dirs WHERE {subtree}", params)
         return dirs
 
     def get_entries_by_parent(self, parent: str, *, root: str = "") -> dict[str, CatalogEntry]:
