@@ -648,7 +648,8 @@ def test_multi_root_incremental_preserves_per_root_catalog_namespaces(tmp_path: 
     )
     fourth_stats = run_incremental_once(updated_config)
 
-    assert fourth_stats.initialized is True
+    assert fourth_stats.initialized is False
+    assert fourth_stats.changed is True
     assert fourth_stats.published is True
     names = {row[0] for row in efu_rows(config.output_dir / config.efu_name)[1:]}
     assert r"\\server\second-v2\shared\new.txt" in names

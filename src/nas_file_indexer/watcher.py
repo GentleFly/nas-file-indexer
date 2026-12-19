@@ -9,6 +9,8 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import is_safe_relative_path
+
 IN_MOVED_FROM = 0x00000040
 IN_MOVED_TO = 0x00000080
 IN_CREATE = 0x00000100
@@ -83,6 +85,9 @@ class InotifyWatcher:
     def add_watch(self, rel_path: str) -> int | None:
         if self.fd < 0 or self.broken:
             return None
+        if not is_safe_relative_path(rel_path):
+            self.log.warning("inotify_add_watch skipped unsafe path: %r", rel_path)
+            return None
         existing = self.rel_to_wd.get(rel_path)
         if existing is not None:
             return existing
@@ -118,13 +123,14 @@ class InotifyWatcher:
 
     def remove_tree(self, rel_path: str) -> None:
         if not rel_path:
-            return
-        prefix = rel_path + "/"
-        to_remove = [
-            rel
-            for rel in list(self.rel_to_wd)
-            if rel == rel_path or rel.startswith(prefix)
-        ]
+            to_remove = list(self.rel_to_wd)
+        else:
+            prefix = rel_path + "/"
+            to_remove = [
+                rel
+                for rel in list(self.rel_to_wd)
+                if rel == rel_path or rel.startswith(prefix)
+            ]
         for rel in sorted(to_remove, key=lambda item: item.count("/"), reverse=True):
             self.remove_watch(rel)
 
@@ -143,7 +149,9 @@ class InotifyWatcher:
             return []
         try:
             ready, _, _ = select.select([self.fd], [], [], timeout)
-        except OSError:
+        except (OSError, ValueError) as exc:
+            self.log.warning("inotify select failed: %s", exc)
+            self.broken = True
             return []
         if not ready:
             return []

@@ -34,11 +34,14 @@ Build locally:
 docker build -t nas-file-indexer .
 ```
 
-One-shot run:
+One-shot run (the output directory must be writable by the selected user; `--user "$(id -u):$(id -g)"` matches the host directory owner):
 
 ```bash
 docker run --rm \
   --read-only \
+  --user "$(id -u):$(id -g)" \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
   -v /path/to/data:/data:ro \
   -v ./index:/index \
   -e SOURCE_DIR=/data \
@@ -52,6 +55,10 @@ Daemon mode (default interval `24h`):
 
 ```bash
 docker run --rm \
+  --read-only \
+  --user "$(id -u):$(id -g)" \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
   -v /path/to/data:/data:ro \
   -v ./index:/index \
   -e PLOCATE_PREFIX=/mnt/nas/data \
@@ -64,6 +71,9 @@ Incremental daemon (recommended for large trees):
 ```bash
 docker run --rm \
   --read-only \
+  --user "$(id -u):$(id -g)" \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
   -v /path/to/data:/data:ro \
   -v ./index:/index \
   -e PLOCATE_PREFIX=/mnt/nas/data \
@@ -232,14 +242,14 @@ A mapped drive prefix such as `U:` also works.
 `EXCLUDES` matches basenames (`.git`, `*.tmp`). `EXCLUDE_PATHS` excludes specific paths relative to `SOURCE_DIR`, including whole subtrees:
 
 ```bash
-nas-file-indexer --exclude-path alexey/cache --exclude-path alexey/tmp --once
+nas-file-indexer --exclude-path alice/cache --exclude-path alice/tmp --once
 ```
 
 or:
 
 ```yaml
 environment:
-  EXCLUDE_PATHS: alexey/cache,alexey/tmp
+  EXCLUDE_PATHS: alice/cache,alice/tmp
 ```
 
 Rules:
@@ -274,7 +284,7 @@ With `EFU_RELATIVE=true` (or `--efu-relative`), EFU entries are written relative
 
 ```text
 EFU file:     /mnt/nas/data/files.efu
-EFU entry:    alexey\docs\report.pdf
+EFU entry:    alice\docs\report.pdf
 ```
 
 Everything resolves such entries relative to where the EFU file is opened. Place `files.efu` in the root of the shared tree (for example on a mapped drive `U:\files.efu` or `\\server\share\files.efu`). If the EFU file is copied elsewhere, relative paths resolve to that copy's location and will not point at the original files. `EFU_PREFIX` is ignored in this mode. This option does not affect plocate paths.
@@ -287,7 +297,7 @@ environment:
   EFU_RELATIVE_PREFIX: ".."
 ```
 
-Entries become `..\alexey\docs\report.pdf`, which EFU resolves relative to the EFU location back to the shared root. The prefix must be a relative Windows path; absolute/UNC prefixes are rejected. `EFU_RELATIVE_PREFIX` is only valid with `EFU_RELATIVE=true`.
+Entries become `..\alice\docs\report.pdf`, which EFU resolves relative to the EFU location back to the shared root. The prefix must be a relative Windows path; absolute/UNC prefixes are rejected. `EFU_RELATIVE_PREFIX` is only valid with `EFU_RELATIVE=true`.
 
 ## Using the outputs
 
@@ -322,12 +332,15 @@ EFU is a snapshot, not a live change stream. If real-time updates are required, 
 - Full-scan mode walks the source tree(s) with `os.scandir`; incremental mode reconciles a SQLite catalog and watches directories with `inotify` per source.
 - Multiple sources share one combined `plocate.db`, `files.efu`, and catalog while keeping per-source path prefixes and filters.
 - Symlinks are not followed.
-- Output is written to a temporary directory inside `OUTPUT_DIR` and published with atomic `os.replace` calls.
+- Files and directories whose names are not valid UTF-8, or contain newlines/NUL bytes, are skipped with a warning instead of aborting publication.
+- Output files are written to a temporary directory inside `OUTPUT_DIR` and individually replaced with `os.replace` (the pair is not switched as one transaction); a persisted pending-publish marker ensures a failed or interrupted publication is retried on the next pass, and stale temporary directories are cleaned on startup.
 - A `.nas-file-indexer.lock` file prevents overlapping runs.
 - `OUTPUT_DIR` must not be inside a source root unless its relative path is excluded; matching source roots are allowed with automatic artifact exclusion.
-- The scanner uses UTF-8 paths and CSV escaping for EFU.
+- The scanner uses UTF-8 paths and CSV escaping for EFU; filenames outside UTF-8 are skipped to keep one portable index.
+- The container image runs as UID/GID `568:568`; mount the output directory writable by that user or override with `--user`.
 - The `inotify` watcher subscribes only to namespace events; it ignores file content changes and attributes to avoid noise from media reads/writes.
 - No runtime Python dependencies beyond the standard library; `plocate-build` must be installed for database creation. TOML parsing uses `tomllib`, so Python 3.11+ is required.
+- Third-party components bundled from Debian (`plocate`, Python) retain their own licenses; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Development
 
@@ -352,9 +365,10 @@ A draft TrueNAS Apps catalog package (`community` train) is available in [`packa
 - In incremental mode, EFU contains filenames only and file content changes without rename are not tracked.
 - `inotify` uses one kernel watch per directory; large trees may require raising `fs.inotify.max_user_watches` on the host.
 - Watches do not survive a process restart; the startup reconciliation pass and periodic `mtime` checks cover missed changes.
-- Filenames containing newlines cannot be represented in the plaintext list passed to `plocate-build`.
+- Filenames containing newlines, NUL bytes or invalid UTF-8 are skipped with a warning because the plaintext `plocate-build` list is line-oriented and the shared index must remain portable.
+- EFU timestamps outside the supported calendar range are emitted as an empty optional field rather than aborting publication.
 - The project targets Linux/Docker; it is not a native Windows service.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for bundled Debian components.

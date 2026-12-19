@@ -97,6 +97,15 @@ def _env_or_option(value: object, env_name: str, default: object) -> object:
     return default
 
 
+def _path_option(value: object, label: str) -> Path:
+    text = str(value)
+    if not text.strip():
+        raise ConfigError(f"{label} must not be empty")
+    if text != text.strip():
+        raise ConfigError(f"{label} must not have leading or trailing whitespace")
+    return Path(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nas-file-indexer",
@@ -105,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--config",
-        default=os.environ.get("CONFIG_FILE") if os.environ.get("CONFIG_FILE") else None,
+        default=None,
         help="TOML configuration file; supports multiple [[sources]] (env CONFIG_FILE)",
     )
     parser.add_argument("--source", default=None, help="directory to index (env SOURCE_DIR; default /data)")
@@ -211,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _global_settings(args: argparse.Namespace) -> dict[str, object]:
-    output = _env_or_option(args.output, "OUTPUT_DIR", "/index")
+    output = _path_option(_env_or_option(args.output, "OUTPUT_DIR", "/index"), "OUTPUT_DIR")
     efu_enabled_arg = args.efu_enabled
     efu_enabled = (
         efu_enabled_arg if efu_enabled_arg is not None else _env_bool("EFU_ENABLED", True)
@@ -227,7 +236,7 @@ def _global_settings(args: argparse.Namespace) -> dict[str, object]:
     catalog_name = _env_or_option(args.catalog_name, "CATALOG_NAME", "catalog.sqlite3")
     plocate_build = _env_or_option(args.plocate_build, "PLOCATE_BUILD", "plocate-build")
     return {
-        "output_dir": Path(str(output)),
+        "output_dir": output,
         "efu_enabled": efu_enabled,
         "interval_seconds": parse_duration(interval_value),
         "publish_delay_seconds": parse_duration(publish_delay_value),
@@ -241,7 +250,8 @@ def _global_settings(args: argparse.Namespace) -> dict[str, object]:
 
 def _legacy_single_root_config(args: argparse.Namespace) -> Config:
     source_value = _env_or_option(args.source, "SOURCE_DIR", "/data")
-    source = str(source_value)
+    source_path = _path_option(source_value, "SOURCE_DIR")
+    source = str(source_path)
 
     plocate_prefix_value = args.plocate_prefix
     if plocate_prefix_value is None:
@@ -274,8 +284,8 @@ def _legacy_single_root_config(args: argparse.Namespace) -> Config:
     exclude_paths = normalize_exclude_paths(raw_exclude_paths)
 
     config = Config(
-        source_dir=Path(source),
-        output_dir=Path(str(_env_or_option(args.output, "OUTPUT_DIR", "/index"))),
+        source_dir=source_path,
+        output_dir=_path_option(_env_or_option(args.output, "OUTPUT_DIR", "/index"), "OUTPUT_DIR"),
         plocate_prefix=plocate_prefix,
         efu_enabled=(
             args.efu_enabled
@@ -304,8 +314,15 @@ def _legacy_single_root_config(args: argparse.Namespace) -> Config:
 
 
 def _make_config(args: argparse.Namespace) -> Config:
-    config_ref = args.config if args.config is not None else os.environ.get("CONFIG_FILE")
-    if config_ref:
+    if args.config is not None:
+        if not str(args.config).strip():
+            raise ConfigError("--config must not be empty")
+        config_ref: str | None = str(args.config)
+    else:
+        config_ref = os.environ.get("CONFIG_FILE")
+        if config_ref is not None and not config_ref.strip():
+            raise ConfigError("CONFIG_FILE must not be empty")
+    if config_ref is not None:
         if args.root:
             raise ConfigError("cannot combine a config file with --root")
         explicit = [

@@ -11,8 +11,16 @@ EFU_HEADER = ("Filename", "Size", "Date Modified")
 
 
 def format_timestamp(mtime_ns: int) -> str:
-    """Format an mtime as an ISO 8601 UTC timestamp accepted by Everything."""
-    moment = datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=timezone.utc)
+    """Format an mtime as an ISO 8601 UTC timestamp accepted by Everything.
+
+    Out-of-range/corrupt filesystem timestamps yield an empty optional column
+    instead of aborting the whole index publication.
+    """
+    seconds = int(mtime_ns) // 1_000_000_000
+    try:
+        moment = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return ""
     return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 

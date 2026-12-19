@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
+
+
+class CatalogError(RuntimeError):
+    """Invalid or unsafe catalog storage path."""
 
 
 @dataclass(frozen=True)
@@ -23,11 +29,19 @@ class DirectoryState:
     parent: str | None
     mtime_ns: int
     ctime_ns: int
+    inode: int = 0
+    device: int = 0
 
 
-def _like_prefix(path: str) -> str:
-    escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return escaped + "/%"
+def _ensure_regular_catalog_files(path: Path) -> None:
+    candidates = [path] + [path.with_name(path.name + suffix) for suffix in ("-journal", "-wal", "-shm")]
+    for candidate in candidates:
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise CatalogError(f"catalog path is not a regular file: {candidate}")
 
 
 class Catalog:
@@ -40,6 +54,7 @@ class Catalog:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_regular_catalog_files(path)
         self.conn = sqlite3.connect(str(path))
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._create_schema()
@@ -60,8 +75,8 @@ class Catalog:
             )
             for table in ("entries", "dirs"):
                 columns = self._column_names(table)
-                if columns and "root" not in columns:
-                    # Older single-root catalogs are a rebuildable cache.
+                if columns and ("root" not in columns or (table == "dirs" and not {"inode", "device"} <= columns)):
+                    # Older catalogs are a rebuildable cache.
                     self.conn.execute(f"DROP TABLE {table}")
             self.conn.execute(
                 """
@@ -71,6 +86,8 @@ class Catalog:
                     parent TEXT,
                     mtime_ns INTEGER NOT NULL,
                     ctime_ns INTEGER NOT NULL,
+                    inode INTEGER NOT NULL DEFAULT 0,
+                    device INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (root, path)
                 )
                 """
@@ -89,11 +106,13 @@ class Catalog:
                 )
                 """
             )
+            self.conn.execute("DROP INDEX IF EXISTS entries_root_parent_idx")
+            self.conn.execute("DROP INDEX IF EXISTS dirs_root_parent_idx")
             self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS entries_root_parent_idx ON entries(root, parent)"
+                "CREATE INDEX IF NOT EXISTS entries_root_parent_path_idx ON entries(root, parent, path)"
             )
             self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS dirs_root_parent_idx ON dirs(root, parent)"
+                "CREATE INDEX IF NOT EXISTS dirs_root_parent_path_idx ON dirs(root, parent, path)"
             )
 
     def close(self) -> None:
@@ -104,7 +123,7 @@ class Catalog:
         try:
             yield
             self.conn.commit()
-        except Exception:
+        except BaseException:
             self.conn.rollback()
             raise
 
@@ -129,12 +148,19 @@ class Catalog:
 
     def get_dir(self, path: str, *, root: str = "") -> DirectoryState | None:
         row = self.conn.execute(
-            "SELECT path, parent, mtime_ns, ctime_ns FROM dirs WHERE root = ? AND path = ?",
+            "SELECT path, parent, mtime_ns, ctime_ns, inode, device FROM dirs WHERE root = ? AND path = ?",
             (root, path),
         ).fetchone()
         if row is None:
             return None
-        return DirectoryState(str(row[0]), None if row[1] is None else str(row[1]), int(row[2]), int(row[3]))
+        return DirectoryState(
+            str(row[0]),
+            None if row[1] is None else str(row[1]),
+            int(row[2]),
+            int(row[3]),
+            int(row[4]),
+            int(row[5]),
+        )
 
     def upsert_dir(
         self,
@@ -142,23 +168,27 @@ class Catalog:
         parent: str | None,
         mtime_ns: int,
         ctime_ns: int,
+        inode: int = 0,
+        device: int = 0,
         *,
         root: str = "",
     ) -> bool:
         old = self.get_dir(path, root=root)
-        new_state = DirectoryState(path, parent, mtime_ns, ctime_ns)
+        new_state = DirectoryState(path, parent, mtime_ns, ctime_ns, inode, device)
         if old == new_state:
             return False
         self.conn.execute(
             """
-            INSERT INTO dirs(root, path, parent, mtime_ns, ctime_ns)
-            VALUES(?, ?, ?, ?, ?)
+            INSERT INTO dirs(root, path, parent, mtime_ns, ctime_ns, inode, device)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(root, path) DO UPDATE SET
                 parent = excluded.parent,
                 mtime_ns = excluded.mtime_ns,
-                ctime_ns = excluded.ctime_ns
+                ctime_ns = excluded.ctime_ns,
+                inode = excluded.inode,
+                device = excluded.device
             """,
-            (root, path, parent, mtime_ns, ctime_ns),
+            (root, path, parent, mtime_ns, ctime_ns, inode, device),
         )
         return True
 
@@ -226,22 +256,19 @@ class Catalog:
             self.clear_root(root)
             return dirs
 
-        pattern = _like_prefix(path)
+        lower = path + "/"
+        upper = path + "0"
+        subtree = "root = ? AND (path = ? OR (path >= ? AND path < ?))"
+        params = (root, path, lower, upper)
         dirs = [
             str(row[0])
             for row in self.conn.execute(
-                "SELECT path FROM dirs WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-                (root, path, pattern),
+                f"SELECT path FROM dirs WHERE {subtree}",
+                params,
             )
         ]
-        self.conn.execute(
-            "DELETE FROM entries WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-            (root, path, pattern),
-        )
-        self.conn.execute(
-            "DELETE FROM dirs WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
-            (root, path, pattern),
-        )
+        self.conn.execute(f"DELETE FROM entries WHERE {subtree}", params)
+        self.conn.execute(f"DELETE FROM dirs WHERE {subtree}", params)
         return dirs
 
     def get_entries_by_parent(self, parent: str, *, root: str = "") -> dict[str, CatalogEntry]:

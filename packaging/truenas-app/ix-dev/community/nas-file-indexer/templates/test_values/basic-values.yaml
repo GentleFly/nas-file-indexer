@@ -19,8 +19,8 @@ sources:
     efu_relative: true
     efu_prefix: ""
     efu_relative_prefix: ".."
-    excludes: .git,.hg,.svn
-    exclude_paths: .nas-index
+    excludes: [".git", ".hg", ".svn"]
+    exclude_paths: [".nas-index"]
     create_host_path: true
   - name: media
     host_path: /opt/tests/mnt/nas-file-indexer/media
@@ -28,8 +28,8 @@ sources:
     efu_relative: false
     efu_prefix: '\\truenas\media'
     efu_relative_prefix: ""
-    excludes: .git
-    exclude_paths: ""
+    excludes: [".git"]
+    exclude_paths: []
     create_host_path: true
 
 run_as:

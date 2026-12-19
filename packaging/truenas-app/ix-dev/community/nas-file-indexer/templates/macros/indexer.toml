@@ -1,14 +1,22 @@
-{% macro toml_string(value) -%}{{ value | string | tojson }}{%- endmacro %}
-
-{% macro toml_csv_list(value) -%}
-{%- set items = [] -%}
-{%- for raw in (value or '').split(',') -%}
-{%- set item = raw | trim -%}
-{%- if item -%}
-{%- set _ = items.append(item | string | tojson) -%}
+{% macro toml_string(value) -%}
+{%- set s = value | string -%}
+{%- set ns = namespace(out='"') -%}
+{%- for ch in s -%}
+{%- if ch == '\\' -%}{%- set ns.out = ns.out ~ '\\\\' -%}
+{%- elif ch == '"' -%}{%- set ns.out = ns.out ~ '\\"' -%}
+{%- elif ch == '\n' -%}{%- set ns.out = ns.out ~ '\\n' -%}
+{%- elif ch == '\r' -%}{%- set ns.out = ns.out ~ '\\r' -%}
+{%- elif ch == '\t' -%}{%- set ns.out = ns.out ~ '\\t' -%}
+{%- elif ch == '\b' -%}{%- set ns.out = ns.out ~ '\\b' -%}
+{%- elif ch == '\f' -%}{%- set ns.out = ns.out ~ '\\f' -%}
+{%- else -%}{%- set ns.out = ns.out ~ ch -%}
 {%- endif -%}
 {%- endfor -%}
-[{{ items | join(', ') }}]
+{{ ns.out }}"
+{%- endmacro %}
+
+{% macro toml_list(items) -%}
+[{% for item in items or [] %}{{ toml_string(item) }}{% if not loop.last %}, {% endif %}{% endfor %}]
 {%- endmacro %}
 
 {% macro render_toml(values) -%}
@@ -36,7 +44,7 @@ efu_relative_prefix = {{ toml_string(source.efu_relative_prefix) }}
 {% else -%}
 efu_prefix = {{ toml_string(source.efu_prefix) }}
 {% endif -%}
-excludes = {{ toml_csv_list(source.excludes) }}
-exclude_paths = {{ toml_csv_list(source.exclude_paths) }}
+excludes = {{ toml_list(source.excludes) }}
+exclude_paths = {{ toml_list(source.exclude_paths) }}
 {% endfor -%}
 {%- endmacro %}
