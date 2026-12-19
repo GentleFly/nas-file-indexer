@@ -16,6 +16,7 @@ from nas_file_indexer.incremental import (
     _allocate_watch_budgets,
     _resolve_source,
     _start_watchers,
+    full_scan_catalog,
     process_inotify_events,
     reconcile_tree,
     run_incremental_once,
@@ -286,6 +287,30 @@ def test_start_watchers_precheck_creates_partial_watcher(tmp_path, monkeypatch, 
         finally:
             for watcher in watchers.values():
                 watcher.close()
+    finally:
+        catalog.close()
+
+
+def test_reconcile_handles_deep_tree_without_recursion(tmp_path) -> None:
+    source = tmp_path / "source"
+    output = tmp_path / "output"
+    source.mkdir()
+    output.mkdir()
+    current = source
+    depth = 1030
+    for _ in range(depth):
+        current = current / "d"
+        current.mkdir()
+    config = make_config(tmp_path, source, output)
+    catalog = Catalog(output / config.catalog_name)
+    try:
+        with catalog.transaction():
+            warnings = full_scan_catalog(catalog, config, logging.getLogger("test"))
+        assert warnings == 0
+        (current / "leaf.txt").write_text("leaf", encoding="utf-8")
+        assert reconcile_tree(catalog, config, logging.getLogger("test")) is True
+        rel_file = "/".join(["d"] * depth + ["leaf.txt"])
+        assert catalog.get_entry(rel_file, root="default") is not None
     finally:
         catalog.close()
 

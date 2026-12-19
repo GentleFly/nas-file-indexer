@@ -41,7 +41,7 @@ Working branch: `fix/adversarial-review`.
 - [x] Do not treat transient per-entry stat failures as deletions.
 - [x] Ignore excluded paths/events and metadata-only changes for dirty/publish decisions; add capped debounce deadline.
 - [x] Catch per-iteration daemon errors, retry reconcile sooner after failure, close watchers in `finally`, handle `select` errors, and avoid stale watch fallback surprises.
-- [~] Address recursion/memory limits for deep/very large directories where practical (recursive traversal and flat-directory materialization remain; deferred optimization).
+- [x] Replace recursive full/incremental tree traversal with iterative stacks and cover deep trees in tests; very large flat directories still sort one directory at a time as a deliberate deterministic-order memory trade-off.
 - [x] Precheck `fs.inotify.max_user_watches` and keep partial watches instead of dropping all watches for a source on watch-limit errors; unwatched directories rely on periodic reconciliation.
 
 ## Step 5 — TrueNAS Apps packaging

@@ -50,6 +50,22 @@ def test_scan_tree_excludes_relative_paths_and_subtrees(tmp_path: Path) -> None:
     ]
 
 
+def test_scan_tree_handles_deep_tree_without_recursion(tmp_path: Path) -> None:
+    current = tmp_path / "root"
+    current.mkdir()
+    depth = 1030
+    for _ in range(depth):
+        current = current / "d"
+        current.mkdir()
+    (current / "leaf.txt").write_text("leaf", encoding="utf-8")
+
+    entries = list(scan_tree(tmp_path / "root"))
+
+    assert len(entries) == depth + 1
+    assert entries[-1].rel_path == "/".join(["d"] * depth + ["leaf.txt"])
+    assert entries[-1].is_dir is False
+
+
 def test_scan_tree_reports_errors_and_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "good.txt").write_text("ok", encoding="utf-8")
     (tmp_path / "bad").mkdir()

@@ -383,102 +383,98 @@ def _reconcile_dir(
     watcher: InotifyWatcher | None,
     scanned: list[str] | None = None,
 ) -> bool:
-    try:
-        actual = _actual_path(source, rel_path)
-    except ValueError as exc:
-        logger.warning("removing unsafe catalog path %r: %s", rel_path, exc)
-        catalog.delete_subtree(rel_path, root=source_key)
-        return True
-    try:
-        st = os.stat(actual, follow_symlinks=(rel_path == ""))
-    except OSError as exc:
-        logger.warning("cannot stat %s: %s", actual, exc)
-        if rel_path and exc.errno in (errno.ENOENT, errno.ENOTDIR):
-            if watcher is not None:
-                watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path, root=source_key)
-            return True
-        old_state = catalog.get_dir(rel_path, root=source_key)
-        if old_state is not None:
-            catalog.upsert_dir(
-                rel_path,
-                old_state.parent,
-                0,
-                0,
-                inode=old_state.inode,
-                device=old_state.device,
+    changed = False
+    pending = [rel_path]
+    while pending:
+        current = pending.pop()
+        try:
+            actual = _actual_path(source, current)
+        except ValueError as exc:
+            logger.warning("removing unsafe catalog path %r: %s", current, exc)
+            catalog.delete_subtree(current, root=source_key)
+            changed = True
+            continue
+        try:
+            st = os.stat(actual, follow_symlinks=(current == ""))
+        except OSError as exc:
+            logger.warning("cannot stat %s: %s", actual, exc)
+            if current and exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                if watcher is not None:
+                    watcher.remove_tree(current)
+                catalog.delete_subtree(current, root=source_key)
+                changed = True
+                continue
+            old_state = catalog.get_dir(current, root=source_key)
+            if old_state is not None:
+                catalog.upsert_dir(
+                    current,
+                    old_state.parent,
+                    0,
+                    0,
+                    inode=old_state.inode,
+                    device=old_state.device,
+                    root=source_key,
+                )
+            continue
+
+        if not stat.S_ISDIR(st.st_mode):
+            if current:
+                if watcher is not None:
+                    watcher.remove_tree(current)
+                catalog.delete_subtree(current, root=source_key)
+                changed = True
+            continue
+
+        old = catalog.get_dir(current, root=source_key)
+        if watcher is not None:
+            if old is not None and (old.inode != st.st_ino or old.device != st.st_dev):
+                watcher.remove_tree(current)
+                watcher.remove_watch(current)
+            watcher.add_watch(current)
+
+        parent = _parent_path(current) if current else None
+        if current:
+            old_entry = catalog.get_entry(current, root=source_key)
+            catalog.upsert_entry(
+                CatalogEntry(
+                    path=current,
+                    parent=parent or "",
+                    is_dir=True,
+                    size=None,
+                    mtime_ns=st.st_mtime_ns,
+                    ctime_ns=st.st_ctime_ns,
+                ),
                 root=source_key,
             )
-        return False
+            if old_entry is None or not old_entry.is_dir:
+                changed = True
 
-    if not stat.S_ISDIR(st.st_mode):
-        if rel_path:
-            if watcher is not None:
-                watcher.remove_tree(rel_path)
-            catalog.delete_subtree(rel_path, root=source_key)
-            return True
-        return False
-
-    old = catalog.get_dir(rel_path, root=source_key)
-    if watcher is not None:
-        if old is not None and (old.inode != st.st_ino or old.device != st.st_dev):
-            watcher.remove_tree(rel_path)
-            watcher.remove_watch(rel_path)
-        watcher.add_watch(rel_path)
-
-    parent = _parent_path(rel_path) if rel_path else None
-    changed = False
-    if rel_path:
-        old_entry = catalog.get_entry(rel_path, root=source_key)
-        catalog.upsert_entry(
-            CatalogEntry(
-                path=rel_path,
-                parent=parent or "",
-                is_dir=True,
-                size=None,
-                mtime_ns=st.st_mtime_ns,
-                ctime_ns=st.st_ctime_ns,
-            ),
-            root=source_key,
+        scan = (
+            old is None
+            or old.mtime_ns != st.st_mtime_ns
+            or old.ctime_ns != st.st_ctime_ns
+            or old.inode != st.st_ino
+            or old.device != st.st_dev
         )
-        if old_entry is None or not old_entry.is_dir:
-            changed = True
+        if scan:
+            scan_changed, child_dirs, _new_dirs = _scan_directory(
+                catalog,
+                config,
+                source_key,
+                source,
+                logger,
+                current,
+                actual,
+                st,
+                watcher,
+                scanned,
+            )
+            changed |= scan_changed
+        else:
+            child_dirs = catalog.get_child_dirs(current, root=source_key)
 
-    scan = (
-        old is None
-        or old.mtime_ns != st.st_mtime_ns
-        or old.ctime_ns != st.st_ctime_ns
-        or old.inode != st.st_ino
-        or old.device != st.st_dev
-    )
-    if scan:
-        scan_changed, child_dirs, _new_dirs = _scan_directory(
-            catalog,
-            config,
-            source_key,
-            source,
-            logger,
-            rel_path,
-            actual,
-            st,
-            watcher,
-            scanned,
-        )
-        changed |= scan_changed
-    else:
-        child_dirs = catalog.get_child_dirs(rel_path, root=source_key)
-
-    for child in child_dirs:
-        changed |= _reconcile_dir(
-            catalog,
-            config,
-            source_key,
-            source,
-            logger,
-            child,
-            watcher,
-            scanned,
-        )
+        for child in reversed(child_dirs):
+            pending.append(child)
     return changed
 
 
