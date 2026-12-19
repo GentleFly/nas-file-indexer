@@ -36,14 +36,14 @@ To submit to `truenas/apps`, copy `ix-dev/community/nas-file-indexer/` into a fo
 - Update `app.yaml` / `item.yaml` `icon` / `icon_url` after reviewers provide the final CDN URLs.
 - Keep README text free of inline code/backticks: TrueNAS metadata validation allows only `a`, `b`, `br`, `em`, `i`, `p`, `strong` in the rendered description.
 - Run the official app checks locally or in CI (metadata generation, schema/render tests, and full `basic-values.yaml` test).
-- Review `lib_version` / `lib_version_hash`; the draft uses library `2.3.22` to match the majority of current community apps.
+- Review `lib_version` / `lib_version_hash`; the draft uses the latest non-v1 library from `/library/` (`2.3.24`).
 
 ## Local validation already performed
 
 - `questions.yaml`, `ix_values.yaml`, `app.yaml`, `item.yaml` parse as YAML.
 - Rendered with the official `ghcr.io/truenas/apps_validation:slim` `apps_render_app`; generated Compose includes the permissions helper, read-only source mounts, read-only `/config/indexer.toml`, writable `/out`, UID/GID 568, and healthcheck.
 - Generated TOML parses with Python `tomllib`; runs the 1.0.0 image as UID/GID 568 with the generated config and produces `plocate.db`, `files.efu`, and `catalog.sqlite3`.
-- Ran the repository metadata generator (`generate_metadata.py --train community --app nas-file-indexer`) successfully; it generated `item.yaml` and updated `app.yaml` / README metadata (version `1.0.3`).
+- Ran the repository metadata generator (`generate_metadata.py --train community --app nas-file-indexer`) successfully; it generated `item.yaml` and updated `app.yaml` / README metadata (version `1.0.0`).
 
 ## Repeatable local checks
 
