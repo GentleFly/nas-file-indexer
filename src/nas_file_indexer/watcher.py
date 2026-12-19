@@ -123,13 +123,14 @@ class InotifyWatcher:
 
     def remove_tree(self, rel_path: str) -> None:
         if not rel_path:
-            return
-        prefix = rel_path + "/"
-        to_remove = [
-            rel
-            for rel in list(self.rel_to_wd)
-            if rel == rel_path or rel.startswith(prefix)
-        ]
+            to_remove = list(self.rel_to_wd)
+        else:
+            prefix = rel_path + "/"
+            to_remove = [
+                rel
+                for rel in list(self.rel_to_wd)
+                if rel == rel_path or rel.startswith(prefix)
+            ]
         for rel in sorted(to_remove, key=lambda item: item.count("/"), reverse=True):
             self.remove_watch(rel)
 
@@ -148,7 +149,9 @@ class InotifyWatcher:
             return []
         try:
             ready, _, _ = select.select([self.fd], [], [], timeout)
-        except OSError:
+        except (OSError, ValueError) as exc:
+            self.log.warning("inotify select failed: %s", exc)
+            self.broken = True
             return []
         if not ready:
             return []

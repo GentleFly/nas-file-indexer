@@ -29,6 +29,8 @@ class DirectoryState:
     parent: str | None
     mtime_ns: int
     ctime_ns: int
+    inode: int = 0
+    device: int = 0
 
 
 def _ensure_regular_catalog_files(path: Path) -> None:
@@ -73,8 +75,8 @@ class Catalog:
             )
             for table in ("entries", "dirs"):
                 columns = self._column_names(table)
-                if columns and "root" not in columns:
-                    # Older single-root catalogs are a rebuildable cache.
+                if columns and ("root" not in columns or (table == "dirs" and not {"inode", "device"} <= columns)):
+                    # Older catalogs are a rebuildable cache.
                     self.conn.execute(f"DROP TABLE {table}")
             self.conn.execute(
                 """
@@ -84,6 +86,8 @@ class Catalog:
                     parent TEXT,
                     mtime_ns INTEGER NOT NULL,
                     ctime_ns INTEGER NOT NULL,
+                    inode INTEGER NOT NULL DEFAULT 0,
+                    device INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (root, path)
                 )
                 """
@@ -144,12 +148,19 @@ class Catalog:
 
     def get_dir(self, path: str, *, root: str = "") -> DirectoryState | None:
         row = self.conn.execute(
-            "SELECT path, parent, mtime_ns, ctime_ns FROM dirs WHERE root = ? AND path = ?",
+            "SELECT path, parent, mtime_ns, ctime_ns, inode, device FROM dirs WHERE root = ? AND path = ?",
             (root, path),
         ).fetchone()
         if row is None:
             return None
-        return DirectoryState(str(row[0]), None if row[1] is None else str(row[1]), int(row[2]), int(row[3]))
+        return DirectoryState(
+            str(row[0]),
+            None if row[1] is None else str(row[1]),
+            int(row[2]),
+            int(row[3]),
+            int(row[4]),
+            int(row[5]),
+        )
 
     def upsert_dir(
         self,
@@ -157,23 +168,27 @@ class Catalog:
         parent: str | None,
         mtime_ns: int,
         ctime_ns: int,
+        inode: int = 0,
+        device: int = 0,
         *,
         root: str = "",
     ) -> bool:
         old = self.get_dir(path, root=root)
-        new_state = DirectoryState(path, parent, mtime_ns, ctime_ns)
+        new_state = DirectoryState(path, parent, mtime_ns, ctime_ns, inode, device)
         if old == new_state:
             return False
         self.conn.execute(
             """
-            INSERT INTO dirs(root, path, parent, mtime_ns, ctime_ns)
-            VALUES(?, ?, ?, ?, ?)
+            INSERT INTO dirs(root, path, parent, mtime_ns, ctime_ns, inode, device)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(root, path) DO UPDATE SET
                 parent = excluded.parent,
                 mtime_ns = excluded.mtime_ns,
-                ctime_ns = excluded.ctime_ns
+                ctime_ns = excluded.ctime_ns,
+                inode = excluded.inode,
+                device = excluded.device
             """,
-            (root, path, parent, mtime_ns, ctime_ns),
+            (root, path, parent, mtime_ns, ctime_ns, inode, device),
         )
         return True
 

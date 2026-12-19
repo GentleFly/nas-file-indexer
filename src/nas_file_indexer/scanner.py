@@ -17,6 +17,8 @@ class TreeEntry:
     size: int | None
     mtime_ns: int
     ctime_ns: int = 0
+    inode: int = 0
+    device: int = 0
 
 
 ErrorHandler = Callable[[OSError], None]
@@ -60,6 +62,8 @@ def scan_tree(
             with os.scandir(directory) as iterator:
                 entries = sorted(iterator, key=lambda item: item.name)
         except OSError as exc:
+            if exc.filename is None:
+                exc.filename = str(directory)
             report(exc)
             return
 
@@ -70,13 +74,12 @@ def scan_tree(
                 continue
             if excluded(entry.name):
                 continue
-            if entry.is_symlink():
-                continue
-
             rel_path = f"{prefix}/{entry.name}" if prefix else entry.name
             if is_path_excluded(rel_path, exclude_paths):
                 continue
             try:
+                if entry.is_symlink():
+                    continue
                 stat_result = entry.stat(follow_symlinks=False)
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError as exc:
@@ -84,7 +87,15 @@ def scan_tree(
                 continue
 
             if is_dir:
-                yield TreeEntry(rel_path, True, None, stat_result.st_mtime_ns, stat_result.st_ctime_ns)
+                yield TreeEntry(
+                    rel_path,
+                    True,
+                    None,
+                    stat_result.st_mtime_ns,
+                    stat_result.st_ctime_ns,
+                    stat_result.st_ino,
+                    stat_result.st_dev,
+                )
                 yield from walk(Path(entry.path), rel_path)
             else:
                 yield TreeEntry(
@@ -93,6 +104,8 @@ def scan_tree(
                     stat_result.st_size,
                     stat_result.st_mtime_ns,
                     stat_result.st_ctime_ns,
+                    stat_result.st_ino,
+                    stat_result.st_dev,
                 )
 
     yield from walk(root, "")
