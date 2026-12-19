@@ -170,7 +170,6 @@ Rules:
 
 - paths are relative to `SOURCE_DIR`; absolute paths and `.`/`..` components are rejected;
 - excluding a directory excludes everything below it;
-- output directory must not equal `SOURCE_DIR`;
 - `OUTPUT_DIR` may be inside `SOURCE_DIR` only when its relative path is excluded, for example:
 
 ```yaml
@@ -180,7 +179,18 @@ environment:
   EXCLUDE_PATHS: index
 ```
 
-This allows keeping `plocate.db`, `files.efu`, and the SQLite catalog in the shared tree without indexing the output directory or creating inotify loops.
+- `OUTPUT_DIR` may also equal `SOURCE_DIR` (output files directly in the shared tree root, e.g. `/data/plocate.db` and `/data/files.efu`). In that case the indexer automatically excludes its own artifacts (`PLOCATE_NAME`, `EFU_NAME`, `CATALOG_NAME` and SQLite journal files, `.nas-file-indexer.lock`, `.nas-file-indexer-*`) from scanning and does not republish merely because those output files changed. `SOURCE_DIR` must be writable in this mode.
+
+Example with outputs directly in the shared tree:
+
+```yaml
+environment:
+  SOURCE_DIR: /data
+  OUTPUT_DIR: /data
+  PLOCATE_PREFIX: /mnt/nas/users
+  EFU_RELATIVE: "true"
+  INCREMENTAL: "true"
+```
 
 ### Relative EFU paths
 

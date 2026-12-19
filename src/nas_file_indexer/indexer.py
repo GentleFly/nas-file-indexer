@@ -150,9 +150,9 @@ def run_once(config: Config, logger: logging.Logger | None = None) -> RunStats:
             config,
             scan_tree(
                 config.source_dir,
-                config.excludes,
+                config.effective_excludes(),
                 on_error,
-                exclude_paths=config.exclude_paths,
+                exclude_paths=config.effective_exclude_paths(),
             ),
             log,
             efu_filename_only=False,

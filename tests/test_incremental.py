@@ -164,6 +164,47 @@ def test_incremental_handles_delete_and_directory_rename(tmp_path: Path) -> None
     assert r"\\truenas\users\alexey\docs" + "\\" not in names
 
 
+def test_incremental_output_equal_source_root_does_not_republish_loop(tmp_path: Path) -> None:
+    source = tmp_path / "users"
+    create_tree(source)
+    config = make_config(
+        tmp_path,
+        source,
+        source,
+        efu_prefix="",
+        efu_relative=True,
+    )
+
+    first = run_incremental_once(config)
+    assert first.initialized is True
+    assert first.published is True
+    assert first.files == 2
+    assert (source / "plocate.db").exists()
+    assert (source / "files.efu").exists()
+    assert (source / "catalog.sqlite3").exists()
+    rows = efu_rows(source / "files.efu")
+    assert rows[0] == ["Filename"]
+    names = {row[0] for row in rows[1:]}
+    assert r"alexey\docs\report.pdf" in names
+    assert r"anastasia\Мой фильм.mp4" in names
+    assert not any(name.endswith(".efu") or name.endswith(".db") for name in names)
+
+    second = run_incremental_once(config)
+    assert second.initialized is False
+    assert second.changed is False
+    assert second.published is False
+    assert second.scanned_directories == ("",)
+
+    (source / "alexey" / "docs" / "new.txt").write_text("new", encoding="utf-8")
+    third = run_incremental_once(config)
+    assert third.changed is True
+    assert third.published is True
+    rows = efu_rows(source / "files.efu")
+    names = {row[0] for row in rows[1:]}
+    assert r"alexey\docs\new.txt" in names
+    assert not any("plocate.db" in name or "catalog.sqlite3" in name for name in names)
+
+
 def test_incremental_exclude_paths_and_output_inside_source(tmp_path: Path) -> None:
     source = tmp_path / "source"
     output = source / "index"

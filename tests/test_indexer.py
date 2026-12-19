@@ -84,6 +84,32 @@ def test_run_once_with_relative_efu(tmp_path: Path) -> None:
     assert r"alexey\docs" + "\\" in filenames
 
 
+def test_run_once_with_output_equal_source_excludes_its_artifacts(tmp_path: Path) -> None:
+    source = tmp_path / "users"
+    (source / "docs").mkdir(parents=True)
+    (source / "docs" / "report.pdf").write_text("pdf", encoding="utf-8")
+    config = Config(
+        source_dir=source,
+        output_dir=source,
+        plocate_prefix="/mnt/nas/users",
+        efu_prefix="",
+        efu_relative=True,
+    )
+
+    stats = run_once(config)
+
+    assert stats.files == 1
+    assert stats.directories == 1
+    assert (source / config.plocate_name).exists()
+    assert (source / config.efu_name).exists()
+    assert stats.efu_file is not None
+    rows = list(csv.reader(stats.efu_file.open(encoding="utf-8", newline="")))
+    names = {row[0] for row in rows[1:]}
+    assert r"docs\report.pdf" in names
+    assert not any("plocate.db" in name for name in names)
+    assert not any("files.efu" in name for name in names)
+
+
 def test_run_once_with_output_inside_source_when_excluded(tmp_path: Path) -> None:
     source = tmp_path / "source"
     (source / "docs").mkdir(parents=True)

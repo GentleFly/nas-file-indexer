@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,11 +89,7 @@ class Config:
         normalized_exclude_paths = normalize_exclude_paths(self.exclude_paths)
 
         output = self.output_dir.resolve()
-        if output == source:
-            raise ConfigError(
-                f"output directory {self.output_dir} must not be the source directory {self.source_dir}"
-            )
-        if output.is_relative_to(source):
+        if output.is_relative_to(source) and output != source:
             rel_output = output.relative_to(source).as_posix()
             if not is_path_excluded(rel_output, normalized_exclude_paths):
                 raise ConfigError(
@@ -124,3 +121,38 @@ class Config:
             raise ConfigError("EFU_NAME and PLOCATE_NAME must be different")
         if self.catalog_name in {self.plocate_name, self.efu_name}:
             raise ConfigError("CATALOG_NAME must differ from output file names")
+
+    def output_is_source_root(self) -> bool:
+        """Return True when SOURCE_DIR and OUTPUT_DIR point to the same directory."""
+        try:
+            if self.source_dir.resolve() == self.output_dir.resolve():
+                return True
+            if self.source_dir.exists() and self.output_dir.exists():
+                return os.path.samefile(self.source_dir, self.output_dir)
+        except OSError:
+            return False
+        return False
+
+    def effective_exclude_paths(self) -> tuple[str, ...]:
+        """Return configured exclude paths plus tool artifacts when outputs live in source root."""
+        paths = list(normalize_exclude_paths(self.exclude_paths))
+        if self.output_is_source_root():
+            artifacts = [
+                self.plocate_name,
+                self.catalog_name,
+                self.catalog_name + "-journal",
+                self.catalog_name + "-wal",
+                self.catalog_name + "-shm",
+                ".nas-file-indexer.lock",
+            ]
+            if self.efu_enabled:
+                artifacts.append(self.efu_name)
+            for name in artifacts:
+                if name not in paths:
+                    paths.append(name)
+        return tuple(paths)
+
+    def effective_excludes(self) -> tuple[str, ...]:
+        if self.output_is_source_root():
+            return tuple(self.excludes) + (".nas-file-indexer-*",)
+        return tuple(self.excludes)

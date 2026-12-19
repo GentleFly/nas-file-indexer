@@ -122,6 +122,38 @@ def test_config_allows_output_inside_source_only_when_excluded(tmp_path) -> None
     excluded.validate()
 
 
+def test_config_allows_output_equal_source_and_auto_excludes_artifacts(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    config = Config(
+        source_dir=source,
+        output_dir=source,
+        plocate_prefix="/mnt/nas/data",
+        efu_relative=True,
+        efu_prefix="",
+    )
+    config.validate()
+
+    excluded = config.effective_exclude_paths()
+    assert "plocate.db" in excluded
+    assert "files.efu" in excluded
+    assert "catalog.sqlite3" in excluded
+    assert ".nas-file-indexer.lock" in excluded
+    assert ".nas-file-indexer-*" in config.effective_excludes()
+
+
+def test_config_separate_output_does_not_auto_exclude_artifacts(tmp_path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    config = Config(
+        source_dir=source,
+        output_dir=tmp_path / "index",
+        plocate_prefix="/mnt/nas/data",
+    )
+    assert config.effective_exclude_paths() == ()
+    assert ".nas-file-indexer-*" not in config.effective_excludes()
+
+
 def test_default_excludes() -> None:
     assert DEFAULT_EXCLUDES == (".git", ".hg", ".svn")
 

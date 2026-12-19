@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .catalog import Catalog, CatalogEntry
-from .config import Config, is_path_excluded, normalize_exclude_paths
+from .config import Config, is_path_excluded
 from .indexer import PublishResult, output_lock, publish_indexes
 from .scanner import TreeEntry, scan_tree
 from .watcher import (
@@ -105,9 +105,9 @@ def full_scan_catalog(
     on_error = _warnings_logger(logger, warnings)
     for entry in scan_tree(
         config.source_dir,
-        config.excludes,
+        config.effective_excludes(),
         on_error,
-        exclude_paths=normalize_exclude_paths(config.exclude_paths),
+        exclude_paths=config.effective_exclude_paths(),
     ):
         parent = _parent_path(entry.rel_path)
         catalog.upsert_entry(
@@ -124,10 +124,10 @@ def full_scan_catalog(
             catalog.upsert_dir(entry.rel_path, parent, entry.mtime_ns, entry.ctime_ns)
 
     catalog.set_meta("source_dir", str(root))
-    catalog.set_meta("excludes", json.dumps(list(config.excludes)))
+    catalog.set_meta("excludes", json.dumps(list(config.effective_excludes())))
     catalog.set_meta(
         "exclude_paths",
-        json.dumps(list(normalize_exclude_paths(config.exclude_paths))),
+        json.dumps(list(config.effective_exclude_paths())),
     )
     catalog.set_meta("schema_version", SCHEMA_VERSION)
     return warnings[0]
@@ -144,8 +144,8 @@ def ensure_catalog(
     Returns (initialized, changed).
     """
     expected_source = str(config.source_dir.resolve())
-    expected_excludes = json.dumps(list(config.excludes))
-    expected_exclude_paths = json.dumps(list(normalize_exclude_paths(config.exclude_paths)))
+    expected_excludes = json.dumps(list(config.effective_excludes()))
+    expected_exclude_paths = json.dumps(list(config.effective_exclude_paths()))
     initialized = (
         catalog.get_meta("schema_version") != SCHEMA_VERSION
         or catalog.get_meta("source_dir") != expected_source
@@ -260,9 +260,10 @@ def _scan_directory(
         scanned.append(rel_path)
 
     current: dict[str, tuple[bool, os.stat_result]] = {}
-    normalized_exclude_paths = normalize_exclude_paths(config.exclude_paths)
+    normalized_exclude_paths = config.effective_exclude_paths()
+    excludes = config.effective_excludes()
     for entry in raw_entries:
-        if _excluded(entry.name, config.excludes):
+        if _excluded(entry.name, excludes):
             continue
         if entry.is_symlink():
             continue
@@ -332,8 +333,7 @@ def _scan_directory(
                 new_dirs.append(rel)
 
     parent = _parent_path(rel_path) if rel_path else None
-    if catalog.upsert_dir(rel_path, parent, dir_stat.st_mtime_ns, dir_stat.st_ctime_ns):
-        changed = True
+    catalog.upsert_dir(rel_path, parent, dir_stat.st_mtime_ns, dir_stat.st_ctime_ns)
 
     return changed, child_dirs, new_dirs
 
