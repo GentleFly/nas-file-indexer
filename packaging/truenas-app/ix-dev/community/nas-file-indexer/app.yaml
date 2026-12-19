@@ -1,6 +1,6 @@
 annotations:
   min_scale_version: 24.10.2.2
-app_version: 0.7.0
+app_version: 0.8.0
 capabilities: []
 categories:
 - storage
@@ -39,4 +39,4 @@ sources:
 - https://github.com/GentleFly/nas-file-indexer/pkgs/container/nas-file-indexer
 title: NAS File Indexer
 train: community
-version: 1.0.1
+version: 1.0.2
