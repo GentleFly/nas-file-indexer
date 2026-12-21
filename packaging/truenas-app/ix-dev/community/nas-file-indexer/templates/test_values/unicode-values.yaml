@@ -13,12 +13,12 @@ indexer:
 sources:
   - name: unicode_data
     host_path: /opt/tests/mnt/nas-file-indexer/unicode
-    plocate_prefix: "/mnt/nas/данные"
+    plocate_prefix: "/mnt/nas/данные/😀"
     efu_relative: false
-    efu_prefix: '\\server\share\数据'
+    efu_prefix: '\\server\share\数据😀'
     efu_relative_prefix: ""
-    excludes: [".git", "a,b", 'quote"\path']
-    exclude_paths: ["data,2026"]
+    excludes: [".git", "a,b", 'quote"\path', "emoji😀.tmp"]
+    exclude_paths: ["data,2026", "😀catalog"]
     create_host_path: true
 
 run_as:

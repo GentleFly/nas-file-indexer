@@ -9,6 +9,7 @@
 {%- elif ch == '\t' -%}{%- set ns.out = ns.out ~ '\\t' -%}
 {%- elif ch == '\b' -%}{%- set ns.out = ns.out ~ '\\b' -%}
 {%- elif ch == '\f' -%}{%- set ns.out = ns.out ~ '\\f' -%}
+{%- elif ch > '\uffff' -%}{%- set ns.out = ns.out ~ ch.encode('unicode_escape').decode('ascii') -%}
 {%- else -%}{%- set ns.out = ns.out ~ ch -%}
 {%- endif -%}
 {%- endfor -%}
