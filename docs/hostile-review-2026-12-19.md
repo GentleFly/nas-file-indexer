@@ -50,7 +50,7 @@ Working branch: `fix/adversarial-review`.
 - [x] Replace Jinja `tojson` TOML escaping with a Unicode-scalar-safe encoder (non-BMP/emoji).
 - [x] Detect/forbid host-path output nested inside a source host path.
 - [x] Harden healthcheck, guard legacy env vars in `additional_envs`, improve test values and metadata/icon placeholder handling.
-- [x] Strengthen `scripts/check-truenas-app.sh` (official validator, full tree diff, dependency checks, injection-safe args, pinning/clean checkout).
+- [x] Strengthen TrueNAS app draft validation (official validator, full tree diff, dependency checks, injection-safe args, pinning/clean checkout).
 
 ## Step 6 — CI, supply chain, licensing, documentation, repo hygiene
 
