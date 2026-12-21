@@ -5,7 +5,6 @@
 | Task | Command |
 |---|---|
 | Tests | `python3 -m pytest -q` |
-| TrueNAS app draft check | `scripts/check-truenas-app.sh` (`--full` for Docker Compose tests) |
 | Build image | `docker build -t nas-file-indexer .` |
 | One-shot incremental index | `PYTHONPATH=src python3 -m nas_file_indexer --config /path/to/indexer.toml --once` |
 
@@ -16,7 +15,6 @@
 - TOML config has one or more `[[sources]]` tables; each source has its own `source`, `plocate_prefix`, `efu_prefix`/relative settings, `excludes`, and `exclude_paths`. Global keys are `output_dir`, `efu_enabled`, `interval`, `publish_delay`, `incremental`, `plocate_name`, `efu_name`, `catalog_name`, and `plocate_build`.
 - Multi-source runs publish one combined `plocate.db` and `files.efu`; the SQLite catalog namespaces rows by source key.
 - Keep `config.example.toml`, `README.md`, and `compose.example.yml` in sync with configuration options.
-- The TrueNAS Apps draft under `packaging/truenas-app/` is validated with `scripts/check-truenas-app.sh` against the official `truenas/apps` tooling; keep generated `app.yaml`/`item.yaml`/`README.md` in sync with the draft.
 - Full-scan and incremental modes share `publish_indexes()` in `src/nas_file_indexer/indexer.py`; keep output publication atomic via temporary files and `os.replace`.
 - Incremental mode stores state in `output_dir/catalog.sqlite3`; catalog changes must be tested with `pytest` using `tmp_path`, never real NAS paths.
 - In incremental mode EFU contains only `Filename`; full-scan mode keeps `Filename,Size,Date Modified`.

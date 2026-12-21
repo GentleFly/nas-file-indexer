@@ -7,5 +7,4 @@ a copy of the Everything logo or artwork; the vertical list bars inside the lens
 distinguish it.
 
 The icon is distributed under the same MIT license as the rest of this project
-(see `../LICENSE`). It may be uploaded to the TrueNAS Apps CDN when submitting the
-catalog package in `../packaging/truenas-app/`.
+(see `../LICENSE`).

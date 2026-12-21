@@ -319,5 +319,3 @@ Build the image locally:
 ```bash
 docker build -t nas-file-indexer .
 ```
-
-A draft TrueNAS Apps catalog package (`community` train) is available in [`packaging/truenas-app/`](packaging/truenas-app/). Check it locally with `scripts/check-truenas-app.sh` (add `--full` for Docker Compose tests).
